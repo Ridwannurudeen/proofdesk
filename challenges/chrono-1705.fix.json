@@ -1,0 +1,5 @@
+{
+  "fixed_rev": "2e1cd2f5fa942949a20735118379d0e48dced868",
+  "pull_request": "https://github.com/chronotope/chrono/pull/1705",
+  "summary": "%.3f, %.6f and %.9f now parse exactly 3, 6 or 9 fraction digits instead of any number, so a value parsed from extra digits can no longer format to text that parses differently (src/format/parse.rs)."
+}

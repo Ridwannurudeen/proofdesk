@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["core", "verify", "host", "methods"]
+# The guests are built by risc0-build with their own lock files.
+exclude = ["methods/guests/chrono", "methods/guests/molecule"]
+
+[profile.release]
+debug = 1
+lto = true
+
+# The keccak circuit is not used by the guests; its generated C++ takes 30+ min per file at -O3.
+[profile.release.package.risc0-circuit-keccak-sys]
+opt-level = 1

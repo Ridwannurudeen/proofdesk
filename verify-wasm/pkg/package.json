@@ -1,0 +1,9 @@
+{
+  "name": "proofdesk-verify-wasm",
+  "version": "0.1.0",
+  "type": "module",
+  "module": "proofdesk_verify_wasm.js",
+  "types": "proofdesk_verify_wasm.d.ts",
+  "files": ["proofdesk_verify_wasm_bg.wasm", "proofdesk_verify_wasm.js", "proofdesk_verify_wasm.d.ts"],
+  "sideEffects": ["./snippets/*"]
+}

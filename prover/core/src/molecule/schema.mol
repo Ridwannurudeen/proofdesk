@@ -1,0 +1,11 @@
+array Uint32 [byte; 4];
+vector Bytes <byte>;
+vector BytesVec <Bytes>;
+table Pair {
+    a: byte,
+    b: Uint32,
+}
+table Named {
+    id: Uint32,
+    name: Bytes,
+}

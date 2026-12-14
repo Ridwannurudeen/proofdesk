@@ -1,0 +1,11 @@
+{
+  "id": "chrono-1705",
+  "title": "chrono: parse, format, parse again returns the same value",
+  "repo": "chronotope/chrono",
+  "old_rev": "3b4af71f0be876e6ed2d5c6d3559f2ffd842cd10",
+  "rule": "NaiveDateTime::parse_from_str is stable: for any format F built from %Y %m %d %H %M %S %.3f %.6f %.9f and literal characters, with each date or time field at most once and at most one fractional specifier, and any text s, if parsing s with F gives v with a year from 0 to 9999 and v formats with F to s2, then parsing s2 with F gives v again. Input: F, NUL, s, NUL, zero padding to 1024 bytes.",
+  "image_id": "8d790894a1fd8ce2df98b98ddf5b3255386e90102c73148e1a5834ab73068940",
+  "price_shannons": 100000000,
+  "network": "testnet",
+  "maintainer_pubkey": "02fe60bd00ff0d44235ea5c3ef75285f20445a11eabfa26682f214190e700fcf63"
+}

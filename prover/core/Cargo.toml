@@ -1,0 +1,52 @@
+[package]
+name = "pdcore"
+version = "0.1.0"
+edition = "2021"
+description = "Proofdesk shared core: the rules, the sealing scheme and the journal layout. Used by the guest (proved) and the host and WASM (replay, open)."
+publish = false
+
+[dependencies]
+# "ecdsa": challenge signatures (host, WASM); the risc0 k256 fork (guest) also needs it to compile.
+k256 = { version = "0.13.3", default-features = false, features = ["arithmetic", "ecdh", "ecdsa"] }
+sha2 = { version = "0.10.6", default-features = false }
+hmac = { version = "0.12", default-features = false }
+subtle = { version = "2.5", default-features = false }
+
+# chrono PR 1705. Old: the parent of the fix. Fixed: the merge commit itself.
+chrono_old = { package = "chrono", git = "https://github.com/chronotope/chrono", rev = "3b4af71f0be876e6ed2d5c6d3559f2ffd842cd10", default-features = false, features = ["alloc"], optional = true }
+chrono_fixed = { package = "chrono", git = "https://github.com/chronotope/chrono", rev = "2e1cd2f5fa942949a20735118379d0e48dced868", default-features = false, features = ["alloc"], optional = true }
+
+# molecule PR 117. Old: first parent of the merge. Fixed: the merge commit itself.
+molecule_old = { package = "molecule", git = "https://github.com/nervosnetwork/molecule", rev = "90a83fc479116063311d3a5b712245b409aab70f", default-features = false, optional = true }
+molecule_fixed = { package = "molecule", git = "https://github.com/nervosnetwork/molecule", rev = "e2895756b66bc4935a31a2fa13420d869cc6c511", default-features = false, optional = true }
+
+[features]
+# The guest enables exactly one of `chrono` or `molecule`. Host and WASM enable all four.
+chrono = ["dep:chrono_old"]
+chrono-fixed = ["chrono", "dep:chrono_fixed"]
+molecule = ["dep:molecule_old"]
+molecule-fixed = ["molecule", "dep:molecule_fixed"]
+
+[[test]]
+name = "rules"
+required-features = ["chrono-fixed", "molecule-fixed"]
+
+[[test]]
+name = "review1_chrono"
+required-features = ["chrono-fixed", "molecule-fixed"]
+
+[[test]]
+name = "review1_molecule"
+required-features = ["chrono-fixed", "molecule-fixed"]
+
+[[test]]
+name = "review1_seal"
+required-features = ["chrono-fixed", "molecule-fixed"]
+
+[[test]]
+name = "review3"
+required-features = ["chrono-fixed", "molecule-fixed"]
+
+[[test]]
+name = "review3_sig"
+required-features = ["chrono-fixed", "molecule-fixed"]

@@ -1,0 +1,55 @@
+// Liquidity on the hub -> researcher leg. Pure helpers shared by the operator tool
+// (tools/hub-ops.mjs) and the public server's read-only health answer.
+
+export const toBig = (hex) => BigInt(hex ?? "0x0");
+
+// The hub's ready channels with one peer, most outbound first. Only public, plain-CKB
+// channels count: buyers route by the public graph, and a UDT channel cannot carry CKB.
+export function pairChannels(channels, peer) {
+  return channels
+    .filter((c) => c.pubkey === peer && c.state.state_name === "ChannelReady" && c.enabled && c.is_public && !c.funding_udt_type_script)
+    .map((c) => ({ id: c.channel_id, outpoint: c.channel_outpoint, isPublic: c.is_public, out: toBig(c.local_balance), in: toBig(c.remote_balance), inflight: toBig(c.offered_tlc_balance) + toBig(c.received_tlc_balance) + BigInt((c.pending_tlcs ?? []).length) }))
+    .sort((a, b) => (a.out === b.out ? 0 : a.out > b.out ? -1 : 1));
+}
+
+// The circle for the self-payment: back over the channel where the researcher holds the
+// most (it must hold at least `amount`), out over a different channel that can carry it.
+// Null when no such pair exists.
+export function pickLoop(pair, amount) {
+  const a = BigInt(amount);
+  const back = [...pair].filter((c) => c.in >= a).sort((x, y) => (x.in === y.in ? 0 : x.in > y.in ? -1 : 1))[0];
+  if (!back) return null;
+  const out = pair.filter((c) => c.id !== back.id && c.out >= a)[0];
+  return out ? { out, back } : null;
+}
+
+// How many more sales of `price` the leg can carry. One payment goes over one channel (no
+// multi-part payments), so each channel carries floor(out / (price)) on its own.
+export function forecast(pair, price, minSales) {
+  const p = BigInt(price);
+  const salesLeft = pair.reduce((n, c) => n + (p > 0n ? c.out / p : 0n), 0n);
+  const maxOut = pair.reduce((m, c) => (c.out > m ? c.out : m), 0n);
+  const totalOut = pair.reduce((s, c) => s + c.out, 0n);
+  const problems = [];
+  if (pair.length < 2) problems.push(`only ${pair.length} ready channel(s) to the researcher; the SPEC asks for two, so one force-close (issue 1791) stops sales`);
+  if (maxOut < p) problems.push(`no channel can carry one sale of ${p} shannons`);
+  else if (salesLeft < BigInt(minSales)) problems.push(`about ${salesLeft} sale(s) left before liquidity runs out (warning below ${minSales})`);
+  return { channels: pair.length, maxOut, totalOut, salesLeft, ok: maxOut >= p, warn: problems.length > 0, problems };
+}
+
+// Rebalance plan: for each channel below `target` outbound, how much the researcher should
+// send back over it. Never more than the researcher can spend on that channel minus `keep`.
+export function rebalancePlan(pair, target, keep) {
+  const t = BigInt(target);
+  const k = BigInt(keep);
+  if (k < 0n) throw new Error("keep must not be negative");
+  if (t <= 0n) throw new Error("target must be positive");
+  return pair
+    .filter((c) => c.out < t)
+    .map((c) => {
+      const want = t - c.out;
+      const can = c.in > k ? c.in - k : 0n;
+      return { ...c, send: want < can ? want : can };
+    })
+    .filter((c) => c.send > 0n);
+}

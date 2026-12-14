@@ -1,0 +1,34 @@
+[package]
+name = "proofdesk"
+version = "0.1.0"
+edition = "2021"
+description = "Proofdesk command line: prove, verify and open offers."
+publish = false
+
+[[bin]]
+name = "proofdesk"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+bincode = "1.3"
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+pdcore = { path = "../core", features = ["chrono-fixed", "molecule-fixed"] }
+pdverify = { path = "../verify" }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["json"], optional = true }
+
+# Only needed to make proofs. `make verify` builds without them (no risc0 toolchain).
+methods = { path = "../methods", optional = true }
+risc0-zkvm = { version = "3.1.0", default-features = false, features = ["client", "disable-dev-mode"], optional = true }
+
+[features]
+default = ["prove"]
+# Prove with the local risc0 prover (CPU via r0vm, set RISC0_PROVER=ipc).
+prove = ["dep:methods", "dep:risc0-zkvm", "dep:ureq"]
+# Prove on the GPU.
+cuda = ["prove", "risc0-zkvm/cuda"]

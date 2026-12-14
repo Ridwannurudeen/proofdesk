@@ -1,0 +1,5 @@
+{
+  "fixed_rev": "e2895756b66bc4935a31a2fa13420d869cc6c511",
+  "pull_request": "https://github.com/nervosnetwork/molecule/pull/117",
+  "summary": "BytesVec::verify in the lazy reader now also rejects a buffer whose last item offset is past the end of the buffer (bindings/rust/src/lazy_reader.rs, 3 lines)."
+}

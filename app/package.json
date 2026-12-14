@@ -1,0 +1,26 @@
+{
+  "name": "proofdesk-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Proofdesk maintainer app: web page and server",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test test/unit/*.test.mjs",
+    "test:ui": "node test/ui/run.mjs",
+    "test:e2e": "node test/e2e/run.mjs",
+    "test:v2ui": "node test/ui/v2.mjs",
+    "test:v2journey": "node test/e2e/v2-journey.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@ckb-ccc/core": "^1.25.0",
+    "@nervosnetwork/fiber-js": "0.10.1",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  }
+}

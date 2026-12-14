@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Proofdesk: check a bug report unseen, then pay</title>
+<link rel="stylesheet" href="/css/proofdesk.css">
+<script type="module" src="/js/app.js"></script>
+</head>
+<body>
+<header class="masthead">
+  <a class="brand" href="#/">Proofdesk</a>
+  <p class="tagline">Check a broken-rule report yourself, unseen. Then pay, and the payment opens it.</p>
+  <div class="node-status" id="node-status" role="status" aria-live="polite">
+    <span class="dot" aria-hidden="true"></span><span class="words">Starting your Fiber node…</span>
+  </div>
+  <p class="role" id="role" data-role="none" aria-live="polite"><span class="role-name">Visitor</span> <span class="role-words">Pick a side</span></p>
+  <nav class="sidenav" aria-label="Sides"><a href="#/">Challenges</a> <a href="#/maintainer">Maintainer</a> <a href="#/desk">Researcher's desk</a></nav>
+</header>
+<main id="main" tabindex="-1">
+  <noscript><p class="notice">Proofdesk runs a Fiber node in this page, so it needs JavaScript.</p></noscript>
+</main>
+<aside class="drawer" id="evidence" aria-labelledby="evidence-title" hidden>
+  <div class="drawer-head">
+    <h2 id="evidence-title">Evidence</h2>
+    <button type="button" class="link" id="evidence-close">Close</button>
+  </div>
+  <div class="drawer-body" id="evidence-body"></div>
+</aside>
+<footer class="colophon">
+  <p>CKB testnet only. Channels are funded by the operator. The stock challenges use a disposable demo maintainer key; challenges you write use your own key, made and kept in your browser. In this demo, proofs for the stock challenges are made in advance, and inputs sent from the researcher's desk are proved by our demo prover, which holds the payment key and is paid by our demo researcher node. The bugs are public historical ones, not new findings. The encryption has not been independently reviewed, so this makes no production confidentiality claim.</p>
+  <p>Prior art: the Fiber docs tutorials on paying to unlock content, ZKCP, PCP, zkPoEX.</p>
+</footer>
+</body>
+</html>

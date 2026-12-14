@@ -1,0 +1,43 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as purchases from "../../web/js/purchases.js";
+
+class MemoryStorage {
+  m = new Map();
+  get length() { return this.m.size; }
+  key(i) { return [...this.m.keys()][i] ?? null; }
+  getItem(k) { return this.m.has(k) ? this.m.get(k) : null; }
+  setItem(k, v) { this.m.set(k, String(v)); }
+  removeItem(k) { this.m.delete(k); }
+}
+
+const offer = { offer_id: "o1", challenge_id: "c1", payment_hash: "ab".repeat(32), invoice: "fibt1...", route: "browser" };
+
+test("an offer gets one purchase record, never a second", () => {
+  const s = new MemoryStorage();
+  purchases.begin(s, offer);
+  assert.throws(() => purchases.begin(s, offer), /never sent/);
+  for (const st of ["sent", "failed"]) purchases.update(s, "o1", { state: st });
+  assert.throws(() => purchases.begin(s, offer), /never sent/);
+  assert.deepEqual(purchases.closedOfferIds(s), ["o1"]);
+});
+
+test("states only move forward and settled is final", () => {
+  const s = new MemoryStorage();
+  purchases.begin(s, offer);
+  purchases.update(s, "o1", { state: "sent" });
+  assert.equal(purchases.update(s, "o1", { state: "intent" }).state, "sent");
+  purchases.update(s, "o1", { state: "settled", preimage: "11".repeat(32) });
+  assert.equal(purchases.update(s, "o1", { state: "failed" }).state, "settled");
+  assert.equal(purchases.get(s, "o1").preimage, "11".repeat(32));
+});
+
+test("open() lists what a reload must resume", () => {
+  const s = new MemoryStorage();
+  purchases.begin(s, offer);
+  purchases.begin(s, { ...offer, offer_id: "o2", challenge_id: "c2", payment_hash: "cd".repeat(32) });
+  purchases.update(s, "o2", { state: "sent" });
+  purchases.begin(s, { ...offer, offer_id: "o3", challenge_id: "c3", payment_hash: "ef".repeat(32) });
+  purchases.update(s, "o3", { state: "lost" });
+  assert.deepEqual(purchases.open(s).map((r) => r.offer_id).sort(), ["o1", "o2"]);
+});

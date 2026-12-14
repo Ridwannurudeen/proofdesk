@@ -1,0 +1,11 @@
+target/
+target-*/
+node_modules/
+offers/
+out*/
+secrets/
+*.key
+.env*
+*.log
+research/
+docs/progress/
