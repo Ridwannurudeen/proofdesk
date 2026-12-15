@@ -19,6 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../../server/config.mjs";
 import { createApp } from "../../server/index.mjs";
+import { Pool } from "../../server/pool.mjs";
 import { findChrome } from "../../tools/lib.mjs";
 import { chainRpc } from "./chain-rpc.mjs";
 
@@ -113,6 +114,7 @@ const cfg = loadConfig({
   PROOFDESK_WASM_DIR: process.env.PROOFDESK_WASM_DIR ?? dirs["wasm-none"],
   PROOFDESK_RECORDED_RUN: recordingFile,
   PROOFDESK_ADMIN_TOKEN: "",
+  PROOFDESK_HANDOFFS_PER_IP_HOUR: "3",
 });
 const { server } = await createApp(cfg);
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -636,6 +638,32 @@ try {
   await step("no page errors and no CSP violations", async () => {
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(cspViolations, []);
+  });
+
+  await step("the real handoff recovers a lost response and keeps the address cap", async () => {
+    const pool = new Pool(dirs.pool);
+    pool.add({}, { fixture: "one" });
+    pool.add({}, { fixture: "two" });
+    const claimId = crypto.randomBytes(32).toString("hex");
+    const claim = (id, site = origin) => fetch(`${origin}/api/handoff`, {
+      method: "POST",
+      headers: { origin: site, "content-type": "application/json", "x-forwarded-proto": "http" },
+      body: JSON.stringify({ claim_id: id }),
+    });
+    assert.equal((await claim(claimId, "http://example.test")).status, 403);
+    const lostResponse = await claim(claimId);
+    assert.equal(lostResponse.status, 200);
+    await lostResponse.body.cancel();
+    const recovered = await claim(claimId);
+    assert.equal(recovered.status, 200);
+    assert.equal(recovered.headers.get("cache-control"), "no-store");
+    const entry = await recovered.json();
+    const claimKey = crypto.createHash("sha256").update(claimId).digest("hex");
+    assert.equal(new Pool(dirs.pool).claim(claimKey).id, entry.id);
+    assert.equal(pool.count(), 1);
+    assert.equal((await claim("../other")).status, 400);
+    assert.equal((await claim(crypto.randomBytes(32).toString("hex"))).status, 429);
+    assert.equal(pool.count(), 1);
   });
 } finally {
   await ctx.close();

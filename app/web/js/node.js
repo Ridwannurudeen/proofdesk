@@ -22,6 +22,12 @@ export const hasNodeState = () => localStorage.getItem(KEYS_ITEM) !== null;
 // payment, so callers keep it pending.
 export const isNotFound = (e) => /payment session not found/i.test(e?.message ?? String(e));
 
+// Match diagnostic phrases only. RPC errors can also contain identifiers and request data.
+function dryRunError(error) {
+  return String(error?.message ?? error).match(/failed to build (?:a |the )?(?:payment )?route|no (?:available |valid )?(?:path|route)(?: found)?|route not found|insufficient (?:capacity|balance|liquidity)|channel not (?:found|ready)|node not found|(?:timed out|timeout)|disconnected/i)?.[0]
+    ?? "Fiber dry-run error (details omitted)";
+}
+
 // Payments go one at a time: Fiber answers concurrent payments with HTTP 429 (issue 1742).
 class Queue {
   tail = Promise.resolve();
@@ -57,15 +63,17 @@ export class BuyerNode {
     await this.fiber.stop();
   }
 
-  async hubConnected() {
-    return (await this.fiber.listPeers()).peers.some((p) => p.pubkey === this.cfg.hubPubkey);
+  async hubConnected(readiness) {
+    const connected = (await this.fiber.listPeers()).peers.some((p) => p.pubkey === this.cfg.hubPubkey);
+    if (connected && readiness) readiness.peerConnected ??= performance.now();
+    return connected;
   }
 
-  async connectHub(timeoutMs = 60000) {
-    if (!(await this.hubConnected())) await this.fiber.connectPeer({ address: this.cfg.hubWs });
+  async connectHub(timeoutMs = 60000, readiness) {
+    if (!(await this.hubConnected(readiness))) await this.fiber.connectPeer({ address: this.cfg.hubWs });
     const end = Date.now() + timeoutMs;
     while (Date.now() < end) {
-      if (await this.hubConnected()) return;
+      if (await this.hubConnected(readiness)) return;
       await sleep(100);
     }
     throw new Error("the hub did not connect");
@@ -76,35 +84,54 @@ export class BuyerNode {
   }
 
   // Summary for the status line: connected, a ready channel, and how much can be spent.
-  async status() {
-    const connected = await this.hubConnected();
-    const ready = (await this.hubChannels()).filter((c) => c.state.state_name === "ChannelReady" && c.enabled);
+  async status(readiness) {
+    const connected = await this.hubConnected(readiness);
+    const channels = await this.hubChannels();
+    const ready = channels.filter((c) => c.state.state_name === "ChannelReady" && c.enabled);
+    if (readiness) {
+      const now = performance.now();
+      for (const { state: { state_name } } of channels) {
+        if (/^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(state_name)) readiness.channelStates[state_name] ??= now;
+      }
+      if (ready.length > 0) readiness.firstEnabledChannel ??= now;
+    }
     const spendable = ready.reduce((s, c) => s + BigInt(c.local_balance), 0n);
     return { connected, channels: ready.length, spendable };
   }
 
   // Dry-run keysend to the hub, and through the hub to the researcher when its key is
   // known. A real route has to exist before the pay button is offered.
-  async routeCheck() {
-    const targets = [this.cfg.hubPubkey];
-    if (this.cfg.researcherPubkey) targets.push(this.cfg.researcherPubkey);
-    for (const target_pubkey of targets) {
-      await this.fiber.sendPayment({ target_pubkey, amount: ONE_CKB, keysend: true, dry_run: true });
+  async routeCheck(readiness) {
+    const targets = [["hub", this.cfg.hubPubkey]];
+    if (this.cfg.researcherPubkey) targets.push(["researcher", this.cfg.researcherPubkey]);
+    for (const [leg, target_pubkey] of targets) {
+      const observations = readiness && (readiness.dryRuns[leg] ??= {});
+      const at = performance.now();
+      const first = observations && !observations.first ? (observations.first = { at }) : null;
+      try {
+        await this.fiber.sendPayment({ target_pubkey, amount: ONE_CKB, keysend: true, dry_run: true });
+        if (observations) observations.success ??= { at, duration: performance.now() - at };
+      } catch (e) {
+        if (first) first.error = dryRunError(e);
+        throw e;
+      } finally {
+        if (first) first.duration = performance.now() - at;
+      }
     }
   }
 
-  async waitUsable(timeoutMs = 120000) {
+  async waitUsable(timeoutMs = 120000, readiness) {
     const end = Date.now() + timeoutMs;
     let last = "channel not ready";
     while (Date.now() < end) {
       try {
-        const s = await this.status();
+        const s = await this.status(readiness);
         if (s.connected && s.channels > 0) {
-          await this.routeCheck();
+          await this.routeCheck(readiness);
           return s;
         }
         last = s.connected ? "no ready channel" : "hub not connected";
-        if (!s.connected) await this.connectHub(10000).catch(() => {});
+        if (!s.connected) await this.connectHub(10000, readiness).catch(() => {});
       } catch (e) {
         last = e.message;
       }

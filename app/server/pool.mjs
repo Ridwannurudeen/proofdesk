@@ -28,13 +28,24 @@ export class Pool {
   }
 
   // Returns {id, meta, dump} or null when the pool is empty.
-  claim() {
+  claim(claimKey = null) {
+    // The destination is also the recovery record. A lost HTTP response or server
+    // restart cannot leave a gap between allocating the channel and saving the claim.
+    // The single app process serializes keyed claims through this synchronous method.
+    const receipt = claimKey ? path.join(this.handed, `claim-${claimKey}.json`) : null;
+    if (receipt) {
+      try {
+        return JSON.parse(fs.readFileSync(receipt, "utf8"));
+      } catch (e) {
+        if (e.code !== "ENOENT") throw e;
+      }
+    }
     const names = fs.readdirSync(this.ready).filter((f) => f.endsWith(".json")).sort();
     for (const name of names) {
       const id = name.slice(0, -5);
       if (!ID_RE.test(id)) continue;
       const from = path.join(this.ready, name);
-      const to = path.join(this.handed, name);
+      const to = receipt ?? path.join(this.handed, name);
       try {
         fs.renameSync(from, to); // atomic: only one claimer, in any process, wins the rename
       } catch (e) {

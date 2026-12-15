@@ -476,7 +476,13 @@ export async function createApp(cfg, { admin = null } = {}) {
     if (post && p === "/api/handoff") {
       if (!sameOriginJson(req)) return json(res, 403, { error: "the hand-off is only for this page" });
       if (!limiter.take(clientKey(req, cfg.trustProxy))) return json(res, 429, { error: "too many channel requests from this address, try again later" });
-      const entry = pool.claim();
+      const body = await readJson(req, 1024);
+      if (!body || typeof body !== "object" || Array.isArray(body) ||
+          ("claim_id" in body && (typeof body.claim_id !== "string" || !/^[0-9a-f]{64}$/.test(body.claim_id)))) {
+        return json(res, 400, { error: "invalid channel claim" });
+      }
+      const claimKey = body.claim_id ? crypto.createHash("sha256").update(body.claim_id).digest("hex") : null;
+      const entry = pool.claim(claimKey);
       if (!entry) return json(res, 503, { error: "no pre-opened channel is free right now" });
       return json(res, 200, { id: entry.id, dump: entry.dump });
     }

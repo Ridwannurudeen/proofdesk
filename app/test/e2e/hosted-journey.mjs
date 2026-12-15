@@ -68,10 +68,27 @@ async function step(name, run, page, purchase = false) {
   } finally {
     if (purchase) {
       const timing = await page.evaluate(() => window.__pdTimings).catch(() => null);
-      if (timing?.payPressed != null && timing.payPressed !== previousPay) {
-        console.table(Object.entries(timing).filter(([, ms]) => Number.isFinite(ms))
-          .sort(([, a], [, b]) => a - b).map(([stage, ms]) => ({
-            stage, "ms from navigation": Math.round(ms), "ms from Pay": Math.round(ms - timing.payPressed),
+      if (timing && ((timing.payPressed != null && timing.payPressed !== previousPay) || timing.channelReadiness)) {
+        const stages = Object.entries(timing).filter(([, ms]) => Number.isFinite(ms))
+          .map(([stage, at]) => ({ stage, at }));
+        const readiness = timing.channelReadiness;
+        if (readiness) {
+          if (Number.isFinite(readiness.peerConnected)) stages.push({ stage: "peer listed connected", at: readiness.peerConnected });
+          if (Number.isFinite(readiness.firstEnabledChannel)) stages.push({ stage: "first enabled channel", at: readiness.firstEnabledChannel });
+          for (const [name, at] of Object.entries(readiness.channelStates ?? {})) {
+            stages.push({ stage: `channel state ${name}`, at });
+          }
+          for (const [target, attempts] of Object.entries(readiness.dryRuns ?? {})) {
+            for (const outcome of ["first", "success"]) {
+              if (attempts[outcome]) stages.push({ stage: `${target} dry-run ${outcome}`, ...attempts[outcome] });
+            }
+          }
+        }
+        console.table(stages.filter(({ at }) => Number.isFinite(at)).sort((a, b) => a.at - b.at)
+          .map(({ stage, at, duration, error }) => ({
+            stage, "ms from navigation": Math.round(at),
+            "ms from Pay": Number.isFinite(timing.payPressed) ? Math.round(at - timing.payPressed) : "",
+            "duration ms": Number.isFinite(duration) ? Math.round(duration) : "", error: error ?? "",
           })));
       } else {
         console.log("  No purchase timing marks for this step");
@@ -143,16 +160,6 @@ function checkTiming(name, elapsed, limit, budget = limit) {
 }
 
 async function readJourney(page, origin, diagnostics, timeout, slowLine) {
-  await page.addInitScript(() => {
-    const observer = new MutationObserver(() => {
-      const button = document.querySelector("main .pay button.primary");
-      if (button && /^Pay [\d.]+ CKB & open$/.test(button.textContent) && !button.disabled) {
-        performance.mark("proofdesk-pay-enabled");
-        observer.disconnect();
-      }
-    });
-    observer.observe(document, { subtree: true, childList: true, attributes: true });
-  });
   let stockHref;
   await step("Home shows a sealed offer and price on the first screen", async () => {
     await navigate(page, origin);
@@ -179,11 +186,10 @@ async function readJourney(page, origin, diagnostics, timeout, slowLine) {
     return buyerChecks(page);
   });
   await step("Time to first decision", async () => {
-    await payEnabled(page);
-    const timing = await page.evaluate(() => performance.getEntriesByName("proofdesk-pay-enabled")[0]?.startTime);
-    assert.ok(Number.isFinite(timing), "no Pay enabled mark");
+    const timing = await page.evaluate(() => window.__pdTimings?.offerChecksDone);
+    assert.ok(Number.isFinite(timing), "no offer checks completed mark");
     checkTiming("Time to first decision", timing, timeout, slowLine ? screenBudget : timeout);
-    return `${Math.round(timing)} ms from offer navigation start to Pay enabled`;
+    return `${Math.round(timing)} ms from offer navigation start to checked offer`;
   });
 
   const original = await page.locator(".doc-head").textContent();
@@ -248,8 +254,17 @@ async function readJourney(page, origin, diagnostics, timeout, slowLine) {
 }
 
 async function buyReport(page) {
-  const pay = await payEnabled(page);
-  await pay.click();
+  await page.waitForFunction(() => window.proofdesk.state.funding || window.proofdesk.state.usable);
+  const pay = page.getByRole("button", { name: payName });
+  if (await pay.getAttribute("aria-disabled") === "true") {
+    await pay.scrollIntoViewIfNeeded();
+    const box = await pay.boundingBox();
+    assert.ok(box, "queued Pay button has no bounds");
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForFunction(() => window.__pdTimings?.payPressed != null);
+  } else {
+    await (await payEnabled(page)).click();
+  }
   await page.getByRole("heading", { name: "Report opened", exact: true }).waitFor({ timeout: 240000 });
   const receipt = page.getByRole("region", { name: "Fiber receipt", exact: true });
   assert.match(await field(receipt, "Payment"), /^Settled according to this browser's Fiber node$/);
@@ -437,6 +452,7 @@ async function main() {
     page.setDefaultTimeout(timeout);
     page.on("pageerror", (error) => diagnostics.push(error.message));
     page.on("console", (message) => {
+      if (mode === "read" && message.location().url === `${url.origin}/api/handoff` && /409/.test(message.text())) return;
       if (message.type() === "error" || /content security policy/i.test(message.text())) diagnostics.push(message.text());
     });
     page.on("request", (request) => {
@@ -445,6 +461,11 @@ async function main() {
     if (mode === "read") {
       await context.route("**/*", (route) => {
         const request = route.request();
+        // Inspecting a genuine offer can trigger preparation. Keep read mode local even
+        // after its timer or an evidence interaction expresses interest in the offer.
+        if (request.method() === "POST" && request.url() === `${url.origin}/api/handoff`) {
+          return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "The read-only hosted check does not claim a payment channel." }) });
+        }
         if (["GET", "HEAD", "OPTIONS"].includes(request.method()) || isChainRead(request, url.origin)) {
           return route.continue();
         }

@@ -52,12 +52,13 @@ const seller = "03" + "33".repeat(32);
 const channel = "0x" + "44".repeat(32);
 const challengeIds = ["chrono-1705", "molecule-117"];
 
-async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds, balanceDelay = 0, pendingPolls = 0, failed = false } = {}) {
+async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds, balanceDelay = 0, pendingPolls = 0, failed = false, holdReadiness = false, loseFirstHandoff = false } = {}) {
   const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
   t.after(() => context.close());
   const page = await context.newPage();
   page.setDefaultTimeout(4000);
-  const stats = { handoffs: 0, next: 0 };
+  const stats = { handoffs: 0, handoffRequests: [], next: 0 };
+  const claims = new Set();
   const catalogue = Object.fromEntries(challengeIds.map((id) => {
     const challenge = { id, title: id, repo: "example/demo", old_rev: "1".repeat(40), rule: "The result survives storage.", image_id: "0".repeat(64), price_shannons: 100000000, network: "testnet", maintainer_pubkey: signer };
     return [id, { id, challenge, offers_open: available.includes(id) ? count : 0 }];
@@ -98,7 +99,12 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
         return this.funded ? [{ channel_id: ${JSON.stringify(channel)}, state: { state_name: "ChannelReady" }, enabled: true, local_balance: localStorage.getItem("fixture.balance") ?? "1000000000" }] : [];
       }
       async status() { return { connected: true, channels: this.funded ? 1 : 0, spendable: 1_000_000_000n }; }
-      async waitUsable() { return this.status(); }
+      async waitUsable() {
+        while (${holdReadiness} && localStorage.getItem("fixture.channel-ready") !== "1") {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        return this.status();
+      }
       async parseInvoice(invoice) {
         const H = invoices[invoice]?.H ?? "ab".repeat(32);
         return { currency: "Fibt", amount: 100000000, data: { payment_hash: H, timestamp: Date.now(), attrs: [
@@ -107,6 +113,7 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
       }
       async sendPayment(invoice) {
         if (!this.funded) throw new Error("no funded channel");
+        localStorage.setItem("fixture.sends", String(Number(localStorage.getItem("fixture.sends") ?? 0) + 1));
         const { H, k } = invoices[invoice];
         const p = { status: ${failed} ? "Failed" : "Success", payment_preimage: ${badOpening} ? "!" : k, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" };
         this.polls = 0;
@@ -146,7 +153,11 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
     if (a === "demo-maintainer-key") return json({ pubkey: signer });
     if (a === "health") return json({ can_carry: true });
     if (a === "handoff") {
-      stats.handoffs++;
+      const body = route.request().postDataJSON();
+      stats.handoffRequests.push(body);
+      if (!body.claim_id || !claims.has(body.claim_id)) stats.handoffs++;
+      if (body.claim_id) claims.add(body.claim_id);
+      if (loseFirstHandoff && stats.handoffRequests.length === 1) return route.abort("aborted");
       return empty ? json({ error: "no pre-opened channel is free right now" }, 503) : json({ id: "fixture", dump: { keys: "fixture-keys", dbs: [] } });
     }
     if (a === "challenges") {
@@ -164,12 +175,236 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
     }
     return json({ error: "unconfigured fixture" }, 404);
   });
-  return { page, stats };
+  return { context, page, stats };
 }
 
 const pay = (page) => page.getByRole("button", { name: /Pay .* & open/ });
 const review = (page) => page.getByRole("heading", { name: "Review and pay" }).waitFor();
 const shot = (page, name) => process.env.PROOFDESK_UI_SHOTS && page.screenshot({ path: path.join(process.env.PROOFDESK_UI_SHOTS, `${name}.png`), fullPage: true });
+
+test("18. Readiness records peer and channel transitions and first route failure and success", async (t) => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  await context.route("**/vendor/fiber-js.js", (route) => route.fulfill({ contentType: "text/javascript", body: "export class Fiber {} export const randomSecretKey = () => new Uint8Array(32);" }));
+  await context.route("**/vendor-bundle/yaml.js", (route) => route.fulfill({ contentType: "text/javascript", body: "export const parseDocument = () => ({});" }));
+  const page = await context.newPage();
+  await page.goto(origin + "/verify.html");
+  const result = await page.evaluate(async ({ hub, seller }) => {
+    const { BuyerNode } = await import("/js/node.js");
+    const buyer = new BuyerNode({ hubPubkey: hub, researcherPubkey: seller });
+    let connected = false;
+    let channelReads = 0;
+    let researcherAttempts = 0;
+    const sends = [];
+    buyer.fiber = {
+      listPeers: async () => ({ peers: connected ? [{ pubkey: hub }] : [] }),
+      connectPeer: async () => { connected = true; },
+      listChannels: async () => ({ channels: [{
+        state: { state_name: channelReads++ === 0 ? "Reestablishing" : "ChannelReady" },
+        enabled: true, local_balance: "1000000000",
+      }] }),
+      sendPayment: async (params) => {
+        sends.push(params);
+        if (params.target_pubkey === seller && researcherAttempts++ === 0) {
+          throw new Error("Failed to build route; request body must be omitted");
+        }
+      },
+    };
+    const readiness = { channelStates: {}, dryRuns: {} };
+    const state = await buyer.waitUsable(5000, readiness);
+    return { readiness, connected: state.connected, sends };
+  }, { hub, seller });
+  assert.equal(result.connected, true);
+  const { readiness } = result;
+  assert.ok(Number.isFinite(readiness.peerConnected));
+  assert.ok(readiness.channelStates.Reestablishing <= readiness.channelStates.ChannelReady);
+  for (const leg of ["hub", "researcher"]) {
+    assert.ok(Number.isFinite(readiness.dryRuns[leg].first.at), leg);
+    assert.ok(Number.isFinite(readiness.dryRuns[leg].first.duration), leg);
+    assert.ok(Number.isFinite(readiness.dryRuns[leg].success.at), leg);
+  }
+  assert.match(readiness.dryRuns.researcher.first.error, /failed to build route/i);
+  assert.doesNotMatch(JSON.stringify(readiness), /request body/);
+  assert.ok(readiness.dryRuns.researcher.first.at < readiness.dryRuns.researcher.success.at);
+  assert.ok(result.sends.every(({ dry_run, keysend, amount }) => dry_run === true && keysend === true && amount === "0x5f5e100"));
+});
+
+test("18. Reading prepares a channel and an early Pay waits for readiness before sending once", async (t) => {
+  const { page, stats } = await fixture(t, { holdReadiness: true });
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  assert.equal(stats.handoffs, 0, "preparation must follow the offer paint");
+  await page.locator("main h1").hover();
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => window.proofdesk.state.funding !== null);
+  await page.locator(".payment-progress").filter({ hasText: "Getting your payment channel ready" }).waitFor();
+  await page.waitForFunction(() => window.__pdTimings.fundedNodeStarted != null);
+  assert.equal(stats.handoffs, 1);
+  assert.equal(await pay(page).getAttribute("aria-disabled"), "true");
+  if (process.env.PROOFDESK_UI_SHOTS) {
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: 900 });
+      await shot(page, `sol18-channel-preparing-${width}`);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+  }
+  await pay(page).click({ force: true });
+  await page.locator(".payment-progress").filter({ hasText: /queued|as soon as|when.*ready/i }).waitFor();
+  assert.equal(await page.evaluate(() => Number(localStorage.getItem("fixture.sends") ?? 0)), 0);
+  assert.deepEqual(await page.evaluate(() => window.proofdesk.purchases.all(localStorage)), []);
+  await page.evaluate(() => localStorage.setItem("fixture.channel-ready", "1"));
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  assert.equal(stats.handoffs, 1);
+  assert.equal(await page.evaluate(() => Number(localStorage.getItem("fixture.sends"))), 1);
+  const timing = await page.evaluate(() => window.__pdTimings);
+  assert.ok(timing.channelClaimed < timing.payPressed, JSON.stringify(timing));
+  assert.ok(timing.payPressed < timing.channelReady, JSON.stringify(timing));
+  assert.ok(timing.channelReady < timing.sendingPayment, JSON.stringify(timing));
+});
+
+test("18. Following an offer link starts preparation after two seconds of reading", async (t) => {
+  const { page, stats } = await fixture(t);
+  await page.goto(origin);
+  await page.locator("main a.button").first().click();
+  await review(page);
+  assert.equal(stats.handoffs, 0);
+  await page.waitForFunction(() => window.proofdesk.state.usable);
+  const timing = await page.evaluate(() => window.__pdTimings);
+  assert.ok(timing.channelClaimed - timing.offerChecksDone >= 1800, JSON.stringify(timing));
+  assert.equal(await pay(page).getAttribute("aria-disabled"), null);
+  await page.locator(".payment-progress").filter({ hasText: "One payment, routed through the Proofdesk hub" }).waitFor();
+  assert.equal(stats.handoffs, 1);
+  assert.equal(await page.evaluate(() => Number(localStorage.getItem("fixture.sends") ?? 0)), 0);
+});
+
+test("18. A prepared channel survives reload and a second tab cannot claim another", async (t) => {
+  const { context, page, stats } = await fixture(t, { holdReadiness: true });
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  await page.locator("main h1").hover();
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => window.__pdTimings.fundedNodeStarted != null);
+  assert.equal(stats.handoffs, 1);
+  const tab = await context.newPage();
+  await tab.goto(origin + "/#/c/chrono-1705");
+  await tab.getByText(/already open in another tab/).waitFor();
+  await tab.mouse.wheel(0, 100);
+  assert.equal(stats.handoffs, 1);
+  await tab.close();
+  await page.reload();
+  await review(page);
+  await page.locator("main h1").hover();
+  await page.mouse.wheel(0, 100);
+  await page.evaluate(() => localStorage.setItem("fixture.channel-ready", "1"));
+  await page.waitForFunction(() => window.proofdesk.state.usable);
+  assert.equal(stats.handoffs, 1);
+  assert.equal(await page.evaluate(() => Number(localStorage.getItem("fixture.sends") ?? 0)), 0);
+  await pay(page).click({ force: true });
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  assert.equal(stats.handoffs, 1);
+});
+
+test("18. Reload recovers the same claim after its first response is lost", async (t) => {
+  const { page, stats } = await fixture(t, { loseFirstHandoff: true });
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  await page.locator("main h1").hover();
+  await page.mouse.wheel(0, 100);
+  await page.locator(".payment-progress").filter({ hasText: /could not|couldn't/i }).waitFor();
+  assert.equal(stats.handoffs, 1);
+  assert.ok(stats.handoffRequests[0].claim_id, "claim identity must be persisted before requesting a channel");
+  await page.reload();
+  await review(page);
+  await page.locator("main h1").hover();
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => window.proofdesk.state.usable);
+  assert.equal(stats.handoffRequests.length, 2);
+  assert.equal(stats.handoffRequests[1].claim_id, stats.handoffRequests[0].claim_id);
+  assert.equal(stats.handoffs, 1, "the mock server reused the original browser claim");
+  assert.equal(await page.evaluate(() => Number(localStorage.getItem("fixture.sends") ?? 0)), 0);
+});
+
+test("18. Reload during import recovers its claim before starting a funded node", async (t) => {
+  const { context, page, stats } = await fixture(t);
+  await context.route("**/js/state-transfer.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
+    export const KEYS_ITEM = "proofdesk.keys";
+    export async function importState(dump) {
+      while (localStorage.getItem("fixture.import-ready") !== "1") {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      localStorage.setItem(KEYS_ITEM, dump.keys);
+    }
+  ` }));
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  await page.locator("main h1").hover();
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => window.__pdTimings.channelClaimed != null);
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.keys")), null);
+  assert.equal(await page.evaluate(() => window.__pdTimings.fundedNodeStarted), undefined);
+  await page.reload();
+  await review(page);
+  await page.evaluate(() => localStorage.setItem("fixture.import-ready", "1"));
+  await page.locator("main h1").hover();
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => window.proofdesk.state.usable);
+  assert.equal(stats.handoffRequests.length, 2);
+  assert.equal(stats.handoffRequests[1].claim_id, stats.handoffRequests[0].claim_id);
+  assert.equal(stats.handoffs, 1);
+});
+
+test("18. Leaving a queued purchase preserves its channel and sends no payment", async (t) => {
+  const { page, stats } = await fixture(t, { holdReadiness: true });
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  await page.locator("main h1").hover();
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => window.__pdTimings.fundedNodeStarted != null);
+  await pay(page).click({ force: true });
+  await page.locator(".payment-progress").filter({ hasText: /queued|as soon as|when.*ready/i }).waitFor();
+  await page.locator(".crumbs").getByRole("link", { name: "Challenges", exact: true }).click();
+  await page.locator("main a.button").first().waitFor();
+  await page.evaluate(() => localStorage.setItem("fixture.channel-ready", "1"));
+  await page.waitForFunction(() => window.proofdesk.state.usable);
+  assert.equal(stats.handoffs, 1);
+  assert.equal(await page.evaluate(() => Number(localStorage.getItem("fixture.sends") ?? 0)), 0);
+  assert.deepEqual(await page.evaluate(() => window.proofdesk.purchases.all(localStorage)), []);
+});
+
+test("18. Home, unavailable offers, altered offers and external purchases do not claim", async (t) => {
+  const { page, stats } = await fixture(t);
+  for (const hash of ["/", "/c/chrono-1705/altered-proof", "/desk"]) {
+    await page.goto(origin + "/#" + hash);
+    await page.locator("main h1").waitFor();
+    await page.locator("main h1").hover();
+    await page.mouse.wheel(0, 100);
+    await page.waitForTimeout(2100);
+    assert.equal(stats.handoffs, 0, hash);
+  }
+  await page.route("**/api/offers/next?**", (route) => route.fulfill({ status: 404, json: { error: "no offer available" } }));
+  await page.goto(origin + "/#/c/chrono-1705");
+  await page.getByRole("heading", { name: "No offer to buy yet" }).waitFor();
+  await page.locator("main h1").hover();
+  await page.mouse.wheel(0, 100);
+  await page.waitForTimeout(2100);
+  assert.equal(stats.handoffs, 0);
+  await page.unroute("**/api/offers/next?**");
+  await page.reload();
+  await review(page);
+  await page.getByText("Pay from your own node", { exact: true }).click();
+  await page.waitForTimeout(2100);
+  assert.equal(stats.handoffs, 0, "reading the external payment option does not claim");
+  await page.evaluate(() => localStorage.setItem("proofdesk.purchase.external", JSON.stringify({
+    offer_id: "external", challenge_id: "molecule-117", route: "own-node", state: "failed", created_at: new Date().toISOString(),
+  })));
+  await page.goto(origin + "/#/c/chrono-1705");
+  await page.reload();
+  await review(page);
+  await page.locator("main h1").hover();
+  await page.mouse.wheel(0, 100);
+  await page.waitForTimeout(2100);
+  assert.equal(stats.handoffs, 0, "a purchase record suppresses a new pooled claim");
+});
 
 test("1. The first action leads to a sealed offer with its price and a fallback", async (t) => {
   for (const [available, dest] of [[challengeIds, "#/c/chrono-1705"], [["molecule-117"], "#/c/molecule-117"], [[], "#/recorded"]]) {
@@ -195,7 +430,7 @@ test("2. Browsing allocates nothing and purchase claims only once, including rel
   await page.goto(origin + "/#/c/chrono-1705");
   await review(page);
   assert.equal(stats.handoffs, 0);
-  await pay(page).click();
+  await pay(page).click({ force: true });
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
   await page.reload();
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
@@ -207,7 +442,7 @@ test("2. An empty pool is explicit and the external-node option stays available"
   await page.goto(origin + "/#/c/chrono-1705");
   await review(page);
   assert.equal(stats.handoffs, 0);
-  await pay(page).click();
+  await pay(page).click({ force: true });
   await page.locator(".pay").getByText(/No pre-opened.*free/).waitFor();
   assert.equal(stats.handoffs, 1);
   await page.getByText("Pay from your own node", { exact: true }).waitFor();
@@ -246,7 +481,7 @@ test("4. Success with an invalid opening value stays paid, with no second purcha
   const { page } = await fixture(t, { badOpening: true });
   await page.goto(origin + "/#/c/chrono-1705");
   await review(page);
-  await pay(page).click();
+  await pay(page).click({ force: true });
   await page.getByText(/Your node reported a successful payment/).first().waitFor();
   await page.reload();
   await page.getByText(/Your node reported a successful payment/).first().waitFor();
@@ -259,7 +494,7 @@ test("4. A successful send stays paid when status is unavailable and can recover
   const { page, stats } = await fixture(t, { immediate: true });
   await page.goto(origin + "/#/c/chrono-1705");
   await review(page);
-  await pay(page).click();
+  await pay(page).click({ force: true });
   await page.getByText(/Your node reported a successful payment/).first().waitFor();
   await page.reload();
   await page.getByText(/Your node reported a successful payment/).first().waitFor();
@@ -279,7 +514,7 @@ test("5. A 375px screen keeps the repair ahead of raw bytes and the error badge 
       .slice(0, 10).map((e) => `${e.tagName}.${e.className}`),
   }));
   assert.equal(reading.width, 375, reading.overflowing.join(", "));
-  await pay(page).click();
+  await pay(page).click({ force: true });
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
   const contrast = await page.locator(".badge-repro").evaluate((badge) => {
     const luminance = (rgb) => rgb.match(/\d+/g).map((value) => Number(value) / 255)
@@ -304,7 +539,7 @@ test("6. Two distinct payments show reuse of one observed channel and actual fee
   const { page, stats } = await fixture(t);
   await page.goto(origin + "/#/c/chrono-1705");
   await review(page);
-  await pay(page).click();
+  await pay(page).click({ force: true });
   let receipt = page.getByRole("region", { name: "Fiber receipt" });
   await receipt.waitFor();
   const firstHash = await receipt.getByText("Payment hash", { exact: true }).locator("+ dd").textContent();
@@ -316,7 +551,7 @@ test("6. Two distinct payments show reuse of one observed channel and actual fee
   await page.keyboard.press("Escape");
   await page.getByRole("link", { name: "Review another challenge" }).click();
   await review(page);
-  await pay(page).click();
+  await pay(page).click({ force: true });
   receipt = page.getByRole("region", { name: "Fiber receipt" });
   await receipt.getByText(/2 payments.*same channel/i).waitFor();
   assert.notEqual(await receipt.getByText("Payment hash", { exact: true }).locator("+ dd").textContent(), firstHash);
@@ -331,7 +566,7 @@ test("6. The report opens before a delayed buyer channel balance is verified", a
   const { page, stats } = await fixture(t, { balanceDelay: 3 });
   await page.goto(origin + "/#/c/chrono-1705");
   await review(page);
-  await pay(page).click();
+  await pay(page).click({ force: true });
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
   const buyerChannel = page.getByRole("region", { name: "Fiber receipt" }).getByText("Buyer channel", { exact: true }).locator("+ dd");
   assert.equal(await buyerChannel.textContent(), "Checking…");
@@ -348,7 +583,7 @@ test("6. A stale buyer channel balance times out and the Fiber receipt checks ag
   const { page, stats } = await fixture(t, { balanceDelay: Infinity });
   await page.goto(origin + "/#/c/chrono-1705");
   await review(page);
-  await pay(page).click();
+  await pay(page).click({ force: true });
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
   const buyerChannel = page.getByRole("region", { name: "Fiber receipt" }).getByText("Buyer channel", { exact: true }).locator("+ dd");
   assert.equal(await buyerChannel.textContent(), "Checking…");
@@ -381,7 +616,7 @@ test("6. Payment polling starts immediately, follows real progress and stops at 
         text: line.textContent, height: document.querySelector(".pay")?.offsetHeight,
       })).observe(line, { childList: true });
     });
-    await pay(page).click();
+    await pay(page).click({ force: true });
     if (process.env.PROOFDESK_UI_SHOTS) {
       await page.locator(".payment-progress").filter({ hasText: "Waiting for the payment to settle" }).waitFor();
       await shot(page, `sol17-payment-progress-${width}`);
@@ -429,7 +664,7 @@ test("6. The report and fixed replay work while the server's settlement response
   try {
     await page.goto(origin + "/#/c/chrono-1705");
     await review(page);
-    await pay(page).click();
+    await pay(page).click({ force: true });
     await page.getByRole("heading", { name: "Report opened" }).waitFor();
     await page.getByRole("button", { name: "Replay on the fixed revision" }).click();
     await page.getByText("Rule holds", { exact: true }).waitFor();
@@ -633,7 +868,7 @@ async function openReportFixture(t, program) {
 
   await page.goto(`${origin}/#/c/${program}`);
   await review(page);
-  await pay(page).click();
+  await pay(page).click({ force: true });
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
 
   return { context, page, pageErrors, challengeBytes, signature, badInputText, offerId };

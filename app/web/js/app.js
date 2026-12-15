@@ -18,6 +18,8 @@ const SLOW_PAYMENT_AFTER_MS = 90000;
 const SLOW_PAYMENT_POLL_MS = 500;
 const CHANNEL_POLL_MS = 500;
 const CHANNEL_POLL_FOR_MS = 10000;
+const OFFER_INTENT_MS = 2000;
+const CLAIM_ITEM = "proofdesk.channel-claim";
 let sessionReady;
 let nodeModule;
 let timings = window.__pdTimings = {};
@@ -91,40 +93,51 @@ async function startNode() {
 }
 
 async function connectChannel(node, target = timings) {
+  const readiness = target.channelReadiness ??= { channelStates: Object.create(null), dryRuns: {} };
   setNodeStatus("pending", "Connecting to the Proofdesk hub…");
-  await node.connectHub();
-  mark("hubConnected", target);
+  await node.connectHub(undefined, readiness);
+  if (target.hubConnected == null) mark("hubConnected", target);
   setNodeStatus("pending", "Checking your channel and the route to the researcher…");
-  const s = await node.waitUsable();
+  const s = await node.waitUsable(undefined, readiness);
   state.usable = true;
   state.spendable = s.spendable;
   mark("channelReady", target);
 }
 
-function claimChannel(ctx) {
+function prepareChannel(target) {
   if (state.funding) return state.funding;
-  state.funding = (async () => {
-    setNodeStatus("pending", "Getting you a pre-opened payment channel…");
+  mark("channelPreparationStarted", target);
+  state.funding = Promise.resolve().then(async () => {
     try {
-      if (!nodeModule.hasNodeState()) {
-        const { dump } = await getJson("/api/handoff", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-        mark("channelClaimed", ctx.timings);
-        await importState(dump);
-        mark("channelImported", ctx.timings);
-      }
-      const scratch = state.node;
-      state.nodeStarted = (async () => {
-        if (scratch) {
-          await scratch.stop();
-          mark("scratchStopped", ctx.timings);
+      if (state.scratch) {
+        setNodeStatus("pending", "Getting you a pre-opened payment channel…");
+        if (!nodeModule.hasNodeState()) {
+          if (purchases.all(store).length) throw new Error("This browser already has a purchase record");
+          // Save the recovery capability before requesting a channel. The server
+          // can return the same dump if this tab closes before import finishes.
+          const claimId = store.getItem(CLAIM_ITEM) ?? hex(crypto.getRandomValues(new Uint8Array(32)));
+          store.setItem(CLAIM_ITEM, claimId);
+          const { dump } = await getJson("/api/handoff", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ claim_id: claimId }) });
+          mark("channelClaimed", target);
+          await importState(dump);
+          mark("channelImported", target);
+          store.removeItem(CLAIM_ITEM);
         }
-        state.node = null;
-        return startNode();
-      })();
+        const scratch = state.node;
+        state.nodeStarted = (async () => {
+          if (scratch) {
+            await scratch.stop();
+            mark("scratchStopped", target);
+          }
+          state.node = null;
+          return startNode();
+        })();
+        await state.nodeStarted;
+        mark("fundedNodeStarted", target);
+      } else if (target.fundedNodeStarted == null) mark("fundedNodeStarted", target);
       const node = await state.nodeStarted;
-      mark("fundedNodeStarted", ctx.timings);
       try {
-        await connectChannel(node, ctx.timings);
+        await connectChannel(node, target);
       } finally {
         watchNode(node);
       }
@@ -135,8 +148,53 @@ function claimChannel(ctx) {
       state.funding = null;
       state.repaintPay?.();
     }
-  })();
+  });
   return state.funding;
+}
+
+function channelError(error) {
+  return error.status === 503 ? "No pre-opened payment channel is free right now. Try again or pay from your own node below." : `Could not ready a channel: ${error.message}. You can still pay from your own node.`;
+}
+
+function prepareWhileReading(ctx, token) {
+  const price = BigInt(String(ctx.challenge.price_shannons));
+  if (!state.scratch || !ctx.passed || routeReason(ctx.route, price) || purchases.all(store).length) return;
+  const intent = new AbortController();
+  state.offerIntent = intent;
+  const start = () => {
+    intent.abort();
+    ctx.readingIntent = false;
+    if (token !== state.view || ctx.paying || !state.scratch || purchases.all(store).length) return;
+    const funding = prepareChannel(timings);
+    ctx.repaint();
+    funding.catch((e) => {
+      ctx.channelError = channelError(e);
+      if (token === state.view) ctx.repaint();
+    });
+  };
+  const timer = setTimeout(() => {
+    // A direct passive page load also looks like a bot loading the URL.
+    if (!document.hidden && ctx.readingIntent) start();
+  }, OFFER_INTENT_MS);
+  intent.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  const interact = (event) => {
+    if (!event.isTrusted || document.hidden || !main().contains(event.target)) return;
+    if (!(event.target instanceof Element)) return;
+    if (event.target.closest(".own-node, button.link")) {
+      if (event.type === "click") {
+        intent.abort();
+        ctx.readingIntent = false;
+        ctx.repaint();
+      }
+      return;
+    }
+    if (event.target.closest("a, .pay, .crumbs, .tamper")) return;
+    if (event.type === "focusin" && !navigator.userActivation?.hasBeenActive) return;
+    start();
+  };
+  for (const type of ["wheel", "touchmove", "click", "focusin"]) {
+    document.addEventListener(type, interact, { signal: intent.signal, passive: true });
+  }
 }
 
 async function watchNode(node) {
@@ -516,14 +574,15 @@ async function purchaseScreen(token, challengeId, opts) {
   if (rec?.state === "settled" && ctx.variant === "genuine") return reportScreen(token, ctx, rec);
 
   const genuine = ctx.variant === "genuine";
+  ctx.readingIntent = Boolean(navigator.userActivation?.hasBeenActive || store.getItem(CLAIM_ITEM));
   const original = offerHref(challengeId, ctx.offer.offer_id);
   const actions = el("div");
-  const progress = el("p", { class: "payment-progress muted small", role: "status", "aria-live": "polite", "aria-atomic": "true" });
+  const progress = el("p", { id: "payment-progress", class: "payment-progress muted small", role: "status", "aria-live": "polite", "aria-atomic": "true" });
   const payBox = el("div", { class: "pay" }, actions, progress);
   const paintPay = () => {
     const current = purchases.get(store, ctx.offer.offer_id);
     const { controls, words, fallback } = payControls(ctx, current, token);
-    fill(actions, controls);
+    if (controls !== actions.firstChild) fill(actions, controls);
     if (progress.textContent !== words) progress.textContent = words;
     progress.hidden = !words;
     payBox.querySelector(".payment-fallback")?.remove();
@@ -577,27 +636,39 @@ async function purchaseScreen(token, challengeId, opts) {
     el("p", {}, el("button", { type: "button", class: "link", onclick: () => openEvidence(ctx) }, "Open the evidence")),
     genuine && ctx.passed ? ownNodeBox(ctx, token) : null,
   );
+  if (genuine && !rec) prepareWhileReading(ctx, token);
 }
 
 function payControls(ctx, rec, token) {
   const price = BigInt(String(ctx.challenge.price_shannons));
   const busy = rec && (["intent", "sent", "settled"].includes(rec.state) || ctx.paymentStage === "success");
   if (rec && !busy) return { controls: progressView(ctx, rec), words: "" };
+  const needsChannel = state.scratch || Boolean(state.funding);
+  const routeProblem = routeReason(ctx.route, price);
+  const hasPurchase = state.scratch && purchases.all(store).length > 0;
+  const queueable = !rec && !ctx.paying && !ctx.payRefused && ctx.passed && !routeProblem && !hasPurchase && needsChannel;
   let reason = null;
   if (rec?.state === "settled" || ctx.paymentStage === "opening") reason = "Opening the report with the revealed key…";
   else if (ctx.paymentStage === "success") reason = "Payment settled. Checking the revealed key…";
   else if (rec?.state === "sent") reason = rec.slow ? "Still waiting for settlement. This page resumes checking after reload. It will never send the payment again." : "Payment sent. Waiting for the payment to settle…";
   else if (rec?.state === "intent") reason = ctx.paying && !rec.send_error && ctx.paymentStage !== "checking" ? "Sending payment through your channel…" : "Checking whether your payment was sent…";
   else if (ctx.payRefused) reason = `Not paid, no money moved: ${ctx.payRefused}. Reload the page to check the offer again.`;
-  else if (state.funding) reason = "Getting your payment channel ready…";
+  else if (ctx.paying && !state.usable && needsChannel) reason = "Payment queued. Getting your payment channel ready…";
   else if (ctx.paying) reason = "Checking the offer again before paying…";
   else if (!ctx.passed) reason = "A check failed. Paying is disabled for this offer.";
-  else if (routeReason(ctx.route, price)) reason = routeReason(ctx.route, price);
+  else if (routeProblem) reason = routeProblem;
+  else if (hasPurchase) reason = "This browser has a purchase record and no browser payment channel. You can pay from your own node.";
+  else if (needsChannel) reason = ctx.channelError ?? (state.funding || ctx.readingIntent ? "Getting your payment channel ready…" : "Press Pay to prepare your payment channel.");
   else if (!state.scratch && !state.usable) reason = "Waiting for your payment channel to be ready…";
   else if (!state.scratch && state.spendable < price + maxFeeFor(price)) reason = `Your channel has ${ckb(state.spendable)}, not enough for this bounty plus routing fee.`;
-  const button = !rec || ctx.paying ? el("button", { type: "button", class: "primary", disabled: reason != null, onclick: () => pay(ctx, token) }, `Pay ${ckb(price)} & open`) : null;
-  const fallback = !rec && !ctx.paying && (reason || ctx.channelError) && ctx.passed && state.cfg?.recordedRun ? el("p", { class: "payment-fallback small" }, el("a", { href: "#/recorded" }, "See a recorded run instead"), " (a recording of an earlier real purchase, clearly marked; nothing is paid).") : null;
-  return { controls: button, words: reason ?? ctx.channelError ?? (state.scratch ? "Testnet funds provided. Your payment channel is claimed when you click Pay." : "One payment, routed through the Proofdesk hub to the researcher. It is sent once and never repeated."), fallback };
+  const button = !rec || ctx.paying ? (ctx.payButton ??= el("button", { type: "button", class: "primary", "aria-describedby": "payment-progress", onclick: () => pay(ctx, token) }, `Pay ${ckb(price)} & open`)) : null;
+  if (button) {
+    button.disabled = reason != null && !queueable;
+    if (queueable) button.setAttribute("aria-disabled", "true");
+    else button.removeAttribute("aria-disabled");
+  }
+  const fallback = !rec && !ctx.paying && ((reason && !queueable) || ctx.channelError) && ctx.passed && state.cfg?.recordedRun ? el("p", { class: "payment-fallback small" }, el("a", { href: "#/recorded" }, "See a recorded run instead"), " (a recording of an earlier real purchase, clearly marked; nothing is paid).") : null;
+  return { controls: button, words: reason ?? "One payment, routed through the Proofdesk hub to the researcher. It is sent once and never repeated.", fallback };
 }
 
 function progressView(ctx, rec) {
@@ -794,32 +865,41 @@ async function recheck(ctx) {
 }
 
 async function pay(ctx, token = state.view) {
-  if (ctx.paying || state.funding) return;
+  if (ctx.paying) return;
   // Pay stays off while the offer is checked again, and nothing is sent if the visitor has
   // moved to another screen in the meantime.
   ctx.paying = true;
   ctx.channelError = null;
-  const { nodeStarted, hubConnected, channelReady, offerLoadStarted, offerChecksDone } = timings;
-  ctx.timings = timings = window.__pdTimings = Object.fromEntries(
-    Object.entries({ nodeStarted, hubConnected, channelReady, offerLoadStarted, offerChecksDone }).filter(([, value]) => value != null),
-  );
+  if (timings.payPressed != null && !state.funding) {
+    const fields = ["nodeStarted", "offerLoadStarted", "offerChecksDone"];
+    if (timings.reportShown == null) {
+      fields.push("channelPreparationStarted", "channelClaimed", "channelImported", "scratchStopped", "fundedNodeStarted", "hubConnected", "channelReadiness", "channelReady");
+    }
+    timings = window.__pdTimings = Object.fromEntries(fields.filter((key) => timings[key] != null).map((key) => [key, timings[key]]));
+  }
+  ctx.timings = timings;
   mark("payPressed");
   ctx.repaint();
-  let again = await recheck(ctx);
-  mark("checksRepeated", ctx.timings);
-  if (again.ok && token === state.view && state.scratch) {
+  const fundingAtPay = state.funding;
+  let again;
+  if (!fundingAtPay) {
+    again = await recheck(ctx);
+    mark("checksRepeated", ctx.timings);
+  }
+  if (token === state.view && (fundingAtPay || (again.ok && (state.scratch || state.funding)))) {
     try {
-      const funding = claimChannel(ctx);
+      const funding = fundingAtPay ?? prepareChannel(ctx.timings);
       ctx.repaint();
       await funding;
     } catch (e) {
       ctx.paying = false;
-      ctx.channelError = e.status === 503 ? "No pre-opened payment channel is free right now. Try again or pay from your own node below." : `Could not ready a channel: ${e.message}. You can still pay from your own node.`;
+      ctx.channelError = channelError(e);
       if (token === state.view) ctx.repaint();
       return;
     }
     if (token === state.view) {
       again = await recheck(ctx);
+      if (fundingAtPay) mark("checksRepeated", ctx.timings);
       mark("fundedChecksDone", ctx.timings);
     }
   }
@@ -1299,6 +1379,7 @@ function go(hash) {
 
 async function route() {
   const token = ++state.view;
+  state.offerIntent?.abort();
   state.repaintPay = null;
   closeEvidence(false);
   try {
@@ -1363,7 +1444,7 @@ function startBrowserNode() {
         nodeOk(node);
         if (!state.scratch) {
           await resumePurchases();
-          watchNode(node);
+          prepareChannel(timings).catch(() => {}); // The node watcher retries failed readiness checks.
         }
       } catch (e) {
         nodeFail(e);
