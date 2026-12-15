@@ -58,8 +58,8 @@ export function deskChecks({ challenge, id, sigCheck, program, nowMs = Date.now(
 export function jobWords(v) {
   if (!v) return ["fail", "Unknown", "The server no longer knows this job."];
   if (v.status === "queued") return ["pending", "Queued", `Position ${v.position} in the queue, waiting ${Math.round(v.elapsed_ms / 1000)} s.${v.prover_online ? "" : " The prover is offline right now; the job waits until it comes back (up to 2 hours)."}`];
-  if (v.status === "proving") return ["pending", "Proving", `The prover is working on it: ${Math.round(v.elapsed_ms / 1000)} s so far (on the demo prover usually under a minute).`];
-  if (v.status === "ready") return ["ok", "Offer ready", v.offer_paid ? "Sealed offer sent, and it has been paid." : "Sealed offer sent; waiting for the maintainer to pay."];
+  if (v.status === "proving") return ["pending", "Proving", `The prover is working on it. ${Math.round(v.elapsed_ms / 1000)} s so far.`];
+  if (v.status === "ready") return ["ok", "Offer ready", v.offer_paid ? "The sealed offer has been paid." : "The sealed offer is unpaid. The buyer can choose whether to pay."];
   return ["fail", "Failed", v.error ?? "the prover gave no reason"];
 }
 
@@ -104,7 +104,7 @@ export function initV2(ui) {
       fill(
         box,
         el("h2", { id: "key-h" }, "Your maintainer key"),
-        el("p", { class: "small muted" }, "Made in this browser and kept only here (localStorage). It is never sent to any server: challenges are signed in this tab, and reports you buy are opened in this tab. Save it as a file if you want to use it in another browser."),
+        el("p", { class: "small muted" }, "Your browser stores the private key, signs challenges and decrypts reports locally. The server receives your public key and signature. You can save the private key to a file and load it in another browser."),
         k
           ? [
               kv([["public key", k.pubkey]]),
@@ -224,7 +224,7 @@ export function initV2(ui) {
         button.disabled = true;
         fill(
           msg,
-          el("p", { class: "verdict ok" }, badge("ok", "Published"), " Signed with your key and published, unlisted. Anyone with a link can see it, and anyone could pay an offer for it; only you can open the report, because it is sealed to your key."),
+          el("p", { class: "verdict ok" }, badge("ok", "Published"), " Signed with your key and published, unlisted. Anyone with the link can see the challenge. Decrypting a purchased offer requires your private maintainer key and the payment key."),
           kv([["challenge id", r.id], ["buy page", link]]),
           el("p", { class: "buttons" }, el("a", { class: "button primary", href: `#/desk/${encodeURIComponent(r.id)}` }, "Next: prove it at the researcher's desk"), " ", el("a", { class: "button", href: `#/c/${encodeURIComponent(r.id)}` }, "Its buy page")),
           el("p", { class: "small muted" }, "To write another challenge, change the form: that makes a new draft with a new id."),
@@ -309,7 +309,7 @@ export function initV2(ui) {
     show(
       el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges"), " / maintainer"),
       el("h1", {}, "Write a challenge"),
-      el("p", { class: "lede" }, "You are the maintainer. Publish a rule about your code with a bounty. A researcher proves privately that some input breaks it; you check the proof in your browser and pay, and the payment opens the report. Step 1: your key. Step 2: the challenge. Step 3: prove it at the researcher's desk, then come back and buy it."),
+      el("p", { class: "lede" }, "Play the maintainer. Make a key, then publish a challenge for one of the demo rules. Send an example from the researcher's desk and come back to check the proof. You can choose to pay for the key."),
       el("div", { class: "split" }, keyBox, form),
       mine,
     );
@@ -322,8 +322,8 @@ export function initV2(ui) {
       "details",
       { class: "own-node", open: true },
       el("summary", {}, "What happens to your input in this demo"),
-      el("p", {}, "In this demo your input goes to our server and then to our demo prover: our server and the demo prover both see it. The prover creates the proof and holds the payment key k, and the money goes to the demo researcher's Fiber node, not to you. In the offer the input travels sealed to the maintainer's key, so the relay and anyone else who handles the offer cannot read it."),
-      el("p", {}, "A real researcher runs the prover and a Fiber node themselves and never sends the input anywhere:"),
+      el("p", {}, "Our server and the demo prover both see the input you submit. The demo prover seals the input and holds the payment key. If the buyer pays, the money goes to the demo researcher's Fiber node. Decrypting the offer as a buyer requires the payment key and the challenge's private maintainer key. The stock challenges share a demo maintainer key."),
+      el("p", {}, "Run the prover and a Fiber node yourself to keep the original input on your machine while you make the offer."),
       el(
         "pre",
         { class: "mono wrap" },
@@ -415,7 +415,7 @@ export function initV2(ui) {
     show(
       el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges"), " / researcher's desk"),
       el("h1", {}, "Researcher's desk"),
-      el("p", { class: "lede" }, "You are the researcher. Pick a challenge, find an input that breaks its rule, check it in your browser, and send it to be proved. The maintainer gets a sealed offer they can check and pay for."),
+      el("p", { class: "lede" }, "Play the researcher. Try an input locally, then send it to our demo prover to make a sealed offer. The buyer can check it and choose whether to pay."),
       el("h2", {}, "Your challenges (from this browser)"),
       mine.length ? el("ul", { class: "plain" }, mine.map((c) => item(c.id, c.title, `${ckb(c.price_shannons)} · ${c.id}`))) : el("p", { class: "muted" }, ["None yet. ", el("a", { href: "#/maintainer" }, "Write one as the maintainer"), " first, or pick a published one."]),
       el("h2", {}, "Published challenges"),
@@ -473,7 +473,7 @@ export function initV2(ui) {
       else if (sentInput != null && sentInput === JSON.stringify(form.value())) why = "Sent: this input is with the prover (see its state below). Change the input and try it again to send another.";
       else if (broken == null || broken !== JSON.stringify(form.value())) why = "Try the input first: it is sent only when it breaks the rule on the old revision.";
       proveBtn.disabled = why != null;
-      proveWhy.textContent = why ?? "It breaks the rule. Sending it to the prover makes a sealed offer for the maintainer.";
+      proveWhy.textContent = why ?? "It breaks the rule. Our server and demo prover will see the input if you send it.";
     };
     tryBtn.addEventListener("click", () => {
       broken = null;

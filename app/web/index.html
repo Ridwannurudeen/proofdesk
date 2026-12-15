@@ -4,19 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
-<title>Proofdesk: check a bug report unseen, then pay</title>
+<title>Proofdesk · Verify a report before paying</title>
 <link rel="stylesheet" href="/css/proofdesk.css">
 <script type="module" src="/js/app.js"></script>
 </head>
 <body>
 <header class="masthead">
   <a class="brand" href="#/">Proofdesk</a>
-  <p class="tagline">Check a broken-rule report yourself, unseen. Then pay, and the payment opens it.</p>
+  <p class="tagline">Check that an input breaks a rule on an old revision. If you buy the report, the payment delivers its key.</p>
   <div class="node-status" id="node-status" role="status" aria-live="polite">
-    <span class="dot" aria-hidden="true"></span><span class="words">Starting your Fiber node…</span>
+    <span class="dot" aria-hidden="true"></span><span class="words">Fiber · CKB testnet</span>
   </div>
   <p class="role" id="role" data-role="none" aria-live="polite"><span class="role-name">Visitor</span> <span class="role-words">Pick a side</span></p>
-  <nav class="sidenav" aria-label="Sides"><a href="#/">Challenges</a> <a href="#/maintainer">Maintainer</a> <a href="#/desk">Researcher's desk</a></nav>
+  <nav class="sidenav" aria-label="Proofdesk"><a href="#/">Challenges</a> <a href="#/maintainer">Maintainer</a> <a href="#/desk">Researcher's desk</a> <a href="/verify.html">Verify proof</a></nav>
 </header>
 <main id="main" tabindex="-1">
   <noscript><p class="notice">Proofdesk runs a Fiber node in this page, so it needs JavaScript.</p></noscript>
@@ -29,7 +29,7 @@
   <div class="drawer-body" id="evidence-body"></div>
 </aside>
 <footer class="colophon">
-  <p>CKB testnet only. Channels are funded by the operator. The stock challenges use a disposable demo maintainer key; challenges you write use your own key, made and kept in your browser. In this demo, proofs for the stock challenges are made in advance, and inputs sent from the researcher's desk are proved by our demo prover, which holds the payment key and is paid by our demo researcher node. The bugs are public historical ones, not new findings. The encryption has not been independently reviewed, so this makes no production confidentiality claim.</p>
+  <p>CKB testnet only, with operator-funded channels. Proofdesk created the stock challenges from public historical bugs. They use a shared demo maintainer key. Challenges you create use your browser's private key. Our server and demo prover see inputs submitted at the researcher's desk. The prover holds the payment key, and the demo researcher's node receives any payment. The encryption has yet to undergo independent review.</p>
   <p>Prior art: the Fiber docs tutorials on paying to unlock content, ZKCP, PCP, zkPoEX.</p>
 </footer>
 </body>

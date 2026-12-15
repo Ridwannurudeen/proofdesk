@@ -477,6 +477,7 @@ export async function createApp(cfg, { admin = null } = {}) {
       return serveFile(res, path.join(cfg.nodeModules, "yaml", "browser"), p.slice("/vendor/yaml/".length));
     }
     if (get && (p === "/" || p === "/index.html")) return serveFile(res, path.resolve(cfg.webDir), "index.html");
+    if (get && p === "/verify.html") return serveFile(res, path.resolve(cfg.webDir), "verify.html");
     if (get && /^\/(js|css|admin)\//.test(p)) return serveFile(res, path.resolve(cfg.webDir), p.slice(1));
     return json(res, 404, { error: "not found" });
   }

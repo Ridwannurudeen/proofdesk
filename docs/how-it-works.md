@@ -1,0 +1,56 @@
+# How Proofdesk works
+
+A signed challenge fixes the bounty terms and the program a researcher has to prove against. An offer ties the proof of a rule failure to a sealed report and a Fiber invoice. The buyer checks the link between all three before sending a payment.
+
+## 1. Sign the challenge
+
+The challenge JSON contains `id`, `title`, `repo`, `old_rev`, `rule`, `image_id`, `price_shannons`, `network` and `maintainer_pubkey`. Visitor challenges also carry `expires_at` and use an ID of the form `<program>-u<16 hex digits>`. The program fixes the repository, old revision, rule and image ID. The fixed revision is recorded separately in the program's `.fix.json` and is used for the post-purchase replay.
+
+`challenge_sha256` is the SHA-256 digest of the exact JSON bytes. The adjacent `.sig` file encodes a low-S, 64-byte `r || s` signature as hex. It uses ECDSA secp256k1 with SHA-256 over `"proofdesk/v1/challenge-signature" || challenge_sha256`. Here `||` means byte concatenation. Editing even the JSON whitespace changes the digest. Stock challenges use the disposable demo key. For visitor challenges, the browser signs using its own locally stored key and the server stores the submitted bytes after validation. [Stock signer](../challenges/sign.mjs) · [Signature verifier](../prover/core/src/challenge_sig.rs) · [Browser publisher](../app/web/js/v2.js) · [Server validation](../app/server/visitor.mjs)
+
+## 2. Prove the failure and seal the input
+
+Each RISC Zero guest takes a padded 1,024-byte private input `x`, a 32-byte payment preimage `k` and an ephemeral secp256k1 secret `e`. It also takes the public inputs `M` (the maintainer public key), `challenge_sha256` and the researcher's Fiber node public key. The guest runs its compiled rule on the old revision and aborts if the rule passes. Otherwise it seals `x` in the guest and commits the journal. The resulting receipt proves that a private input broke the rule and that the same input was sealed in the committed ciphertext. [Molecule guest](../prover/methods/guests/molecule/src/main.rs) · [Chrono guest](../prover/methods/guests/chrono/src/main.rs) · [Host prover](../prover/host/src/prove.rs)
+
+The journal serializes `H`, `E`, `M`, `challenge_sha256`, `payee`, `tag` and `C`, in that order. Their sizes are 32, 33, 33, 32, 33, 32 and 1,024 bytes. The points use compressed secp256k1 encoding. The verifier accepts succinct receipts only, caps the receipt at 1 MiB before decoding, and verifies the receipt against the challenge's guest image ID before returning the journal. [Journal implementation](../prover/core/src/seal.rs) · [Shared receipt verifier](../prover/verify/src/lib.rs)
+
+The report is sealed to `M`. The researcher computes the shared point with `e` and `M`. The maintainer uses their private key and the journal's ephemeral public key `E` to obtain the same shared value.
+
+```text
+H       = SHA256(k)
+E       = e * G
+shared  = ECDH(e, M).x
+enc_key = SHA256("proofdesk/v1/enc" || k || shared)
+mac_key = SHA256("proofdesk/v1/mac" || k || shared)
+block_i = SHA256(enc_key || LE32(i)), starting at i = 0
+C       = x XOR (block_0 || block_1 || ...)
+tag     = HMAC-SHA256(mac_key, H || E || M || challenge_sha256 || payee || C)
+```
+
+The tag authenticates the ciphertext together with its payment hash, challenge digest and keys in the journal. Opening checks that the private key corresponds to `M`, checks `SHA256(k)` against `H` and compares the recomputed tag before decrypting. The equality checks use constant-time comparison. The relay can see the preimage during settlement. Opening a visitor report still requires the matching maintainer private key. The stock demo key is public, and the demo server and prover both see inputs submitted through the desk. [Sealing and opening](../prover/core/src/seal.rs) · [WASM exports](../verify-wasm/src/lib.rs) · [Desk disclosure](../app/web/js/v2.js) · [Demo key endpoint](../app/server/index.mjs)
+
+## 3. Make the invoice and check the offer
+
+The researcher node creates a Fiber invoice using `new_invoice` with `payment_preimage = k` and `hash_algorithm = sha256`. Its payment hash is `H = SHA256(k)` and its amount is the signed bounty price in shannons. The public offer folder contains `receipt.bin`, `invoice.txt` and `meta.json`. The metadata names the challenge and payee. The prover writes `k` separately from those files. [Invoice creation](../prover/host/src/fiber.rs) · [Offer format](../prover/host/src/offer.rs) · [CLI](../prover/host/src/main.rs)
+
+The browser checks the following before offering payment:
+
+| Item | Required checks |
+| --- | --- |
+| Challenge | The ID matches the page and the network is `testnet`. Visitor challenges must carry an expiry. Any expiry must parse and be more than five minutes away. |
+| Challenge signature | The held buyer key verifies the signature on the exact bytes, and the file names the same public key. The ID selects the key source. Stock IDs use the demo key and visitor IDs require the browser's own key. |
+| Receipt | The WASM verifier accepts the receipt against the signed challenge's `image_id`. |
+| Journal | `challenge_sha256` matches the exact challenge bytes. `M` matches both the challenge's maintainer key and the buyer's public key. |
+| Invoice | The browser's Fiber node can parse it. It has no UDT script or duplicate attributes, uses explicit `sha256`, carries payment hash `H`, charges the exact bounty price, and names the journal payee. The currency is `Fibt` (testnet). The timestamp and explicit expiry put its deadline in the future. |
+
+At payment time the browser fetches and checks the same offer again, including expiry, and compares the invoice and receipt digest with the ones originally shown. Browser payment also depends on route availability, channel readiness and a balance that covers the price and routing fee. [Checks](../app/web/js/checks.js) · [Key selection](../app/web/js/keys.js) · [Offer loading and payment](../app/web/js/app.js)
+
+## 4. Settle and open
+
+The browser records the payment intent with the checked challenge, signature and offer before sending. It blocks a repeat for the same offer or payment hash, and blocks another offer for the challenge while a purchase is in flight or settled. If status is uncertain, the purchase stays pending. Reload resumes checking the existing payment.
+
+On success, Fiber returns `k` as the payment preimage. The browser checks its hash against `H` and combines it with the maintainer's private key to authenticate and open the report locally. The app sends `k` to the settlement endpoint to register payment and request the fixed-revision metadata. WASM replays the opened input against the old and fixed versions, and the browser offers the input as a regression-test download. For a visitor challenge, the maintainer can re-open the purchase from the saved files and the app signs a fulfilment statement after it opens the report. [Purchase state](../app/web/js/purchases.js) · [Settlement and replay](../app/web/js/app.js) · [Settlement endpoints](../app/server/index.mjs)
+
+The offline CLI verifies the challenge signature, receipt, challenge digest, maintainer key and metadata payee using the published files. See the README for `make verify` and the explicit `--challenge` form. [Offline offer checks](../prover/host/src/offer.rs) · [README](../README.md#verify-a-challenge-and-offer-without-proofdesks-server)
+
+The [build specification](SPEC.md#stated-as-mocked-or-limited) lists the Fiber pay-to-unlock tutorials, ZKCP, PCP and zkPoEX as prior work.

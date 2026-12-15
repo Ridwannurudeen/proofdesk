@@ -8,7 +8,7 @@
   --rule-faint: #dedad0;
   --green: #1d5b3a;
   --green-bg: #e3efe6;
-  --vermilion: #c2381c;
+  --vermilion: #a82e16;
   --vermilion-bg: #f8e4dc;
   --graphite: #6b675e;
   --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, Consolas, "Liberation Mono", monospace;
@@ -39,6 +39,7 @@ h1 { font-size: 1.9rem; line-height: 1.2; margin: 1.5rem 0 0.75rem; letter-spaci
 h2 { font-size: 1.15rem; margin: 0 0 0.75rem; }
 h3 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-2); margin: 1.25rem 0 0.4rem; }
 .mono, pre, code, textarea, input.mono { font-family: var(--mono); font-size: 0.82rem; }
+.wrap-value { overflow-wrap: anywhere; }
 pre { margin: 0; white-space: pre; overflow-x: auto; }
 pre.wrap { white-space: pre-wrap; word-break: break-all; }
 .muted { color: var(--ink-2); }
@@ -60,9 +61,9 @@ pre.wrap { white-space: pre-wrap; word-break: break-all; }
 .rule { font-size: 1.05rem; border-left: 3px solid var(--ink); padding-left: 0.75rem; max-width: 48rem; }
 
 /* key/value evidence */
-.kv { display: grid; grid-template-columns: max-content 1fr; gap: 0.15rem 1rem; margin: 0.5rem 0 1rem; }
+.kv { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 0.15rem 1rem; margin: 0.5rem 0 1rem; }
 .kv dt { color: var(--ink-2); font-size: 0.85rem; }
-.kv dd { margin: 0; word-break: break-all; }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
 
 /* challenge cards: receipts */
 .cards { list-style: none; padding: 0; display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 28rem), 1fr)); }
@@ -99,7 +100,13 @@ button.link { border: none; background: none; padding: 0; text-decoration: under
 
 /* layout */
 .split { display: grid; gap: 1.5rem; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; margin-top: 1rem; }
-@media (max-width: 52rem) { .split { grid-template-columns: 1fr; } .masthead { grid-template-columns: 1fr; } }
+@media (max-width: 52rem) {
+  .split, .masthead { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 30rem) {
+  .kv { grid-template-columns: minmax(0, 1fr); }
+  .kv dd + dt { margin-top: 0.35rem; }
+}
 .checkpanel { padding: 1rem 1.1rem 1.2rem; }
 
 /* the sealed document */
@@ -127,6 +134,9 @@ button.link { border: none; background: none; padding: 0; text-decoration: under
   100% { transform: rotate(-7deg) translate(60%, -140%); opacity: 0; clip-path: inset(0 0 0 50%); }
 }
 .sealed.opened { border-color: var(--green); }
+@media (max-width: 52rem) {
+  .sealed.opened { overflow: clip; overflow-clip-margin: 0.65rem; }
+}
 .report-text { background: var(--paper); border: 1px dashed var(--rule); padding: 0.6rem; }
 
 /* checks: a receipt list */
@@ -160,6 +170,7 @@ button.link { border: none; background: none; padding: 0; text-decoration: under
 .own-node textarea, .own-node input { width: 100%; padding: 0.5rem; border: 1px solid var(--rule); background: var(--paper); color: var(--ink); margin: 0.25rem 0 0.5rem; }
 .own-node label { display: block; font-weight: 600; margin-top: 0.5rem; }
 .replay-result { margin-top: 0.75rem; }
+.fiber-receipt { margin-top: 1.5rem; }
 
 /* evidence drawer */
 .drawer {
@@ -190,11 +201,13 @@ button.link { border: none; background: none; padding: 0; text-decoration: under
 .button.primary { background: var(--ink); color: var(--paper); }
 .button.primary:hover { background: #000; color: #fff; }
 .buttons { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; }
-.form { display: grid; gap: 0.3rem; margin: 0.5rem 0 1rem; }
+.form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.3rem; margin: 0.5rem 0 1rem; }
 .form label { font-weight: 600; margin-top: 0.5rem; }
 .form input, .form select, .form textarea { width: 100%; padding: 0.5rem; border: 1px solid var(--rule); background: var(--paper); color: var(--ink); font: inherit; }
 .form .mono, .form textarea { font-family: var(--mono); font-size: 0.85rem; }
 .form .rule { margin: 0.3rem 0; font-size: 0.95rem; }
+.raw-input { margin-top: 0.75rem; }
+.raw-input summary, #individual-files summary { cursor: pointer; }
 ul.plain { list-style: none; padding: 0; margin: 0.5rem 0 1rem; }
 ul.plain > li { border-bottom: 1px dashed var(--rule); padding: 0.5rem 0; }
 ul.plain > li p { margin: 0.15rem 0; }

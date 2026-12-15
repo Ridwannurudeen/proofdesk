@@ -156,9 +156,9 @@ try {
     return challengeId;
   });
 
-  await step("r4-3: the published message promises only what is true: only you can open the report", async () => {
+  await step("r4-3: the published message names the two keys needed to decrypt an offer", async () => {
     const t = await mainText();
-    assert.match(t, /only you can open the report/);
+    assert.match(t, /Decrypting a purchased offer requires your private maintainer key and the payment key/);
     assert.doesNotMatch(t, /only you can pay/);
   });
 
@@ -214,7 +214,8 @@ try {
   await step("r4-9: the desk says exactly who sees the input", async () => {
     const t = await mainText();
     assert.doesNotMatch(t, /Nobody else sees the input/);
-    assert.match(t, /our server and the demo prover both see it/);
+    assert.match(t, /Our server and the demo prover both see the input you submit/);
+    assert.match(t, /If the buyer pays, the money goes to the demo researcher's Fiber node/);
   });
 
   await step("r4-7: the desk's commands fetch the file and its signature under the challenge's own name", async () => {
@@ -301,7 +302,7 @@ try {
     await page.getByRole("link", { name: "Next: buy it as the maintainer" }).click();
     await page.getByRole("heading", { name: "Review and pay" }).waitFor({ timeout: 30000 });
     assert.match(await page.locator("#role").textContent(), /Maintainer.*buying/);
-    await page.getByText("Your own challenge").waitFor();
+    await page.getByText("Your browser checks this offer against your maintainer key.").waitFor();
     const rows = await page.locator(".checks li").evaluateAll((ls) => ls.map((l) => `${l.className}:${l.querySelector(".label").textContent}`));
     for (const want of ["ok:Challenge file is the one you opened", "ok:Challenge is for testnet", "ok:Challenge has not expired", "ok:Challenge file is signed by your key", "fail:Proof verifies against the challenge's program", "ok:Invoice uses SHA-256", "ok:Amount equals the bounty price"]) {
       assert.ok(rows.includes(want), `missing ${want}: ${rows.join(" | ")}`);

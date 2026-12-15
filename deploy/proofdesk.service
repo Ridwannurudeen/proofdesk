@@ -1,0 +1,25 @@
+[Unit]
+Description=Proofdesk testnet web app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=proofdesk
+Group=proofdesk
+WorkingDirectory=/opt/proofdesk
+EnvironmentFile=/etc/proofdesk/server.conf
+UnsetEnvironment=PROOFDESK_OPERATOR_KEY_FILE
+ExecStart=/usr/bin/node /opt/proofdesk/app/server/index.mjs
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/proofdesk
+InaccessiblePaths=-/var/lib/proofdesk-filler
+
+[Install]
+WantedBy=multi-user.target

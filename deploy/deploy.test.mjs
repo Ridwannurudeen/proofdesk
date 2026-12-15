@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { loadConfig } from "../app/server/config.mjs";
+import { createApp } from "../app/server/index.mjs";
+import { Pool } from "../app/server/pool.mjs";
+import { PROGRAMS } from "../app/server/visitor.mjs";
+import { loadKey, sign } from "../challenges/sign.mjs";
+
+const exec = promisify(execFile);
+const repo = fileURLToPath(new URL("../", import.meta.url));
+const run = (name, args, env) => exec(process.execPath, [`deploy/${name}.mjs`, ...args], {
+  cwd: repo, env, timeout: 25000,
+});
+
+async function listen(t, server) {
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function setup(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "proofdesk-deploy-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const maintainerKeyFile = path.join(root, "maintainer.key");
+  const privateHex = crypto.randomBytes(32).toString("hex");
+  const maintainer = loadKey(privateHex);
+  fs.writeFileSync(maintainerKeyFile, privateHex, { mode: 0o600 });
+  const dirs = Object.fromEntries(["challenges", "offers", "pool", "visitor"].map((n) => [n, path.join(root, n)]));
+  for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { mode: 0o700 });
+  for (const id of PROGRAMS) {
+    const stock = JSON.parse(fs.readFileSync(path.join(repo, "challenges", `${id}.json`), "utf8"));
+    const bytes = Buffer.from(JSON.stringify({ ...stock, maintainer_pubkey: maintainer.pubkey }) + "\n");
+    fs.writeFileSync(path.join(dirs.challenges, `${id}.json`), bytes);
+    fs.writeFileSync(path.join(dirs.challenges, `${id}.sig`), sign(bytes, maintainer.key) + "\n");
+  }
+  const requests = [];
+  const channels = [{ pubkey: maintainer.pubkey, state: { state_name: "ChannelReady" } }];
+  const fakeHub = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { method } = JSON.parse(body);
+    requests.push(method);
+    res.end(JSON.stringify(method === "node_info"
+      ? { result: { pubkey: maintainer.pubkey } }
+      : method === "list_channels" ? { result: { channels } }
+      : { error: { message: "unsupported by fixture" } }));
+  });
+  const hub = await listen(t, fakeHub);
+  const env = {
+    PROOFDESK_HUB_RPC: hub,
+    PROOFDESK_HUB_WS: "/dns4/hub.proofdesk.example/tcp/443/wss/p2p/QmPTGvCtz5KZnkMwHGEucCPNNFegy3tod3f7ug4FYkdYH5",
+    PROOFDESK_TRUST_PROXY: "1",
+    PROOFDESK_MAINTAINER_KEY_FILE: maintainerKeyFile,
+    PROOFDESK_CHALLENGES_DIR: dirs.challenges,
+    PROOFDESK_OFFERS_DIR: dirs.offers,
+    PROOFDESK_POOL_DIR: dirs.pool,
+    PROOFDESK_VISITOR_DIR: dirs.visitor,
+  };
+  const cfg = loadConfig(env);
+  return { cfg, dirs, env, channels, maintainer, maintainerKeyFile, requests, root };
+}
+
+test("preflight accepts a private key and a populated pool backed by a ready hub channel", async (t) => {
+  const { cfg, env, maintainer, requests } = await setup(t);
+  new Pool(cfg.poolDir).add({ node_pubkey: maintainer.pubkey }, { keys: "fixture", dbs: [{}] });
+  assert.match((await run("preflight", [], env)).stdout, /1 ready channel export/);
+  assert.deepEqual(requests, ["node_info", "list_channels"]);
+});
+
+test("preflight rejects a pool export when the matching hub channel is closed", async (t) => {
+  const { cfg, env, channels, maintainer } = await setup(t);
+  new Pool(cfg.poolDir).add({ node_pubkey: maintainer.pubkey }, { keys: "fixture", dbs: [{}] });
+  channels[0].state.state_name = "Closed";
+  await assert.rejects(run("preflight", [], env), (e) => {
+    assert.equal(e.code, 1);
+    assert.match(e.stderr, /no matching ChannelReady peer/);
+    return true;
+  });
+});
+
+test("preflight reports missing settings, a missing key, empty pool and an in-repo visitor directory", async (t) => {
+  const { env, root } = await setup(t);
+  await assert.rejects(run("preflight", [], {
+    ...env,
+    PROOFDESK_HUB_WS: "",
+    PROOFDESK_MAINTAINER_KEY_FILE: path.join(root, "missing.key"),
+    PROOFDESK_VISITOR_DIR: path.join(repo, "deploy"),
+    PROOFDESK_TRUST_PROXY: "",
+  }), (e) => {
+    assert.equal(e.code, 1);
+    for (const reason of [/HUB_WS: required/, /KEY_FILE: cannot read key file \(ENOENT\)/, /no valid ready channel/,
+      /VISITOR_DIR: must resolve outside the repository/, /TRUST_PROXY: set to 1/]) assert.match(e.stderr, reason);
+    return true;
+  });
+});
+
+test("preflight rejects a visitor directory symlink into the repository and malformed pool JSON", async (t) => {
+  const { env, cfg, root } = await setup(t);
+  const link = path.join(root, "linked");
+  fs.symlinkSync(path.join(repo, "deploy"), link, "junction");
+  fs.writeFileSync(path.join(cfg.poolDir, "ready", "0".repeat(16) + ".json"), "broken", { mode: 0o600 });
+  await assert.rejects(run("preflight", [], { ...env, PROOFDESK_VISITOR_DIR: link }), (e) => {
+    assert.equal(e.code, 1);
+    assert.match(e.stderr, /including through symlinks/);
+    assert.match(e.stderr, /invalid JSON/);
+    return true;
+  });
+});
+
+test("preflight rejects a world-readable key", { skip: process.platform === "win32" }, async (t) => {
+  const { env, maintainerKeyFile } = await setup(t);
+  fs.chmodSync(maintainerKeyFile, 0o644);
+  await assert.rejects(run("preflight", [], env), (e) => {
+    assert.match(e.stderr, /KEY_FILE: key file allows access by other users/);
+    return true;
+  });
+});
+
+test("preflight reports a hub that does not return node_info", async (t) => {
+  const { env } = await setup(t);
+  const rpc = await listen(t, http.createServer((_, res) => res.end("{}")));
+  await assert.rejects(run("preflight", [], { ...env, PROOFDESK_HUB_RPC: rpc }), (e) => {
+    assert.match(e.stderr, /HUB_RPC: node_info returned no compressed Fiber public key/);
+    return true;
+  });
+});
+
+test("smoke checks the real app and WASM with GET only, and rejects a damaged signature", async (t) => {
+  const { cfg, dirs } = await setup(t);
+  const { server } = await createApp(cfg);
+  const requests = [];
+  server.prependListener("request", (req) => requests.push([req.method, req.url]));
+  const base = await listen(t, server);
+  assert.match((await run("smoke", [base], {})).stdout, /2 signed challenges and the verifier WASM checked/);
+  assert(requests.every(([method, route]) => method === "GET" && !route.startsWith("/api/worker/")));
+  assert(requests.some(([, route]) => route.endsWith(".wasm")));
+  fs.writeFileSync(path.join(dirs.challenges, `${PROGRAMS[0]}.sig`), "0".repeat(128));
+  await assert.rejects(run("smoke", [base], {}), (e) => {
+    assert.equal(e.code, 1);
+    assert.match(e.stderr, /challenge signature does not verify/);
+    return true;
+  });
+});
+
+test("smoke rejects a proxy response missing security headers", async (t) => {
+  const base = await listen(t, http.createServer((_, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.end("{}");
+  }));
+  await assert.rejects(run("smoke", [base], {}), (e) => {
+    assert.equal(e.code, 1);
+    assert.match(e.stderr, /cross-origin-opener-policy/);
+    return true;
+  });
+});

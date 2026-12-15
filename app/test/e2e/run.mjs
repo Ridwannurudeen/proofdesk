@@ -1,14 +1,14 @@
 // End-to-end test in headless Chrome against CKB testnet.
 //
-// Part 1 (payments, always runs): a fresh browser profile opens the real page, which claims
-// a pre-opened channel from the pool. The page's node pays researcher invoices routed
+// Part 1 (payments): the test explicitly imports a pooled channel for its direct RPC
+// payments. The page's node pays researcher invoices routed
 // buyer -> hub -> researcher; get_payment must return exactly the researcher's preimage k.
 // It also checks real fnn invoices against the buyer checks, the one-payment gate, and that
 // a reload resumes the same node without a second hand-off.
 //
 // Part 2 (full purchase, runs when verify-wasm/pkg and an offer exist): the judge journey in
 // the UI: altered offers are rejected with no payment, the genuine offer is paid once, the
-// report opens, old fails and fixed passes on replay, the test downloads, the relay's key
+// report opens, old fails and fixed passes on replay, the test downloads, a random key
 // is refused, and a reload shows the opened report without paying again.
 //
 // At the end the node is stopped and its state goes back into the pool, so the channel is
@@ -92,19 +92,30 @@ async function routedPaymentOk(amountShannons, maxFee) {
 
 try {
   const poolBefore = pool.count();
-  await step("page loads cross-origin isolated and claims a pooled channel", async () => {
+  await step("page loads cross-origin isolated without claiming a pooled channel", async () => {
     assert.ok(poolBefore > 0, "the pool is empty; run tools/fill-pool.mjs first");
     await page.goto(origin + "/");
     await page.waitForFunction(() => window.proofdesk?.state.node, null, { timeout: 60000 });
-    nodeStarted = true;
     assert.equal(await page.evaluate(() => self.crossOriginIsolated), true);
-    assert.equal(await page.evaluate(() => window.proofdesk.state.scratch), false, "page fell back to a scratch node");
-    assert.equal(pool.count(), poolBefore - 1);
-    return `pool ${poolBefore} -> ${pool.count()}`;
+    assert.equal(await page.evaluate(() => window.proofdesk.state.scratch), true);
+    assert.equal(pool.count(), poolBefore);
   });
-  await step("channel to the hub is usable, with a route to the researcher", async () => `spendable ${BigInt(await waitUsable()) / 100000000n} CKB`);
 
   if (mode !== "full") {
+    await step("import a pooled channel for direct test payments", async () => {
+      await page.evaluate(async () => {
+        const response = await fetch("/api/handoff", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+        if (!response.ok) throw new Error(`pool handoff failed (HTTP ${response.status})`);
+        const { dump } = await response.json();
+        await window.proofdesk.state.node.stop();
+        const { importState } = await import("/js/state-transfer.js");
+        await importState(dump);
+      });
+      nodeStarted = true;
+      await page.reload();
+      assert.equal(pool.count(), poolBefore - 1);
+      return `spendable ${BigInt(await waitUsable()) / 100000000n} CKB`;
+    });
     const hub = await rpc(cfg.hubRpc, "node_info");
     const hubPpm = Number(BigInt(hub.tlc_fee_proportional_millionths));
     const { maxFeeShannons } = await import("../../web/js/util.js");
@@ -323,11 +334,12 @@ try {
     });
     await step("pay once; the report opens; old revision fails on replay", async () => {
       await page.getByRole("button", { name: /^Pay .* & open$/ }).click();
-      await page.getByRole("heading", { name: "Report opened" }).waitFor({ timeout: 120000 });
+      await page.getByRole("heading", { name: "Report opened" }).waitFor({ timeout: 240000 });
+      nodeStarted = true;
       await page.getByText("Failure reproduced").waitFor();
     });
-    await step("apply the fix: fixed revision passes", async () => {
-      await page.getByRole("button", { name: "Apply the fix and replay" }).click();
+    await step("fixed revision passes on replay", async () => {
+      await page.getByRole("button", { name: "Replay on the fixed revision" }).click();
       await page.getByText("Rule holds").waitFor();
     });
     await step("download the regression test", async () => {
@@ -336,8 +348,8 @@ try {
       await dl.saveAs(file);
       return `${dl.suggestedFilename()} ${fs.statSync(file).size} bytes`;
     });
-    await step("the relay's key cannot open the report", async () => {
-      await page.getByRole("button", { name: "Try to open with the relay's key" }).click();
+    await step("a random key cannot open the report", async () => {
+      await page.getByRole("button", { name: "Try to open with a random key" }).click();
       await page.getByText("Refused").first().waitFor();
     });
     await step("reload shows the opened report and never pays twice", async () => {
@@ -350,7 +362,7 @@ try {
       assert.equal(after, mid, "balance moved after reload");
       const rec = await page.evaluate((o) => window.proofdesk.purchases.get(localStorage, o), offerId);
       assert.equal(rec.state, "settled");
-      return `paid ${before - mid} shannons including fee`;
+      return `paid ${BigInt(rec.buyer_channel?.balance ?? before) - mid} shannons including fee`;
     });
     await step("write the recorded run from this real purchase (switched on only by PROOFDESK_RECORDED_RUN)", async () => {
       const { buildRecording, validateRecording } = await import("../../server/recording.mjs");
@@ -388,7 +400,7 @@ try {
             payment_hash: rec.payment_hash,
             preimage: rec.preimage,
             amount: String(challenge.price_shannons),
-            fee: (before - BigInt(await balance()) - BigInt(String(challenge.price_shannons))).toString(),
+            fee: rec.fiber?.fee ?? (BigInt(rec.buyer_channel?.balance ?? before) - BigInt(await balance()) - BigInt(String(challenge.price_shannons))).toString(),
             settle_ms: Date.parse(rec.updated_at) - Date.parse(rec.created_at),
             buyer_node: live.buyer,
             hub: hubInfo.pubkey,
@@ -407,6 +419,7 @@ try {
   assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join(" | ")}`);
 } finally {
   // Give the channel back: stop the node, export its state into the pool, delete the profile.
+  nodeStarted ||= await page.evaluate(() => localStorage.getItem("proofdesk.keys") != null).catch(() => false);
   let returned = !nodeStarted;
   try {
     if (nodeStarted) {

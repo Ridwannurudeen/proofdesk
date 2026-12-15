@@ -10,6 +10,7 @@ import { loadVerifier, verifyReceipt, verifyChallengeSignature, openReport, repl
 import { el, fill, hex, unhex, sha256Hex, fromBase64, sleep, shannonsToCkb, hexdump, download, strip0x, printable, maxFeeShannons } from "./util.js";
 import { keyFor, myKey, myChallenges, isVisitorId } from "./keys.js";
 import { initV2 } from "./v2.js";
+import { downloadKit } from "./kit.js";
 
 const store = window.localStorage;
 const FAST_POLL_MS = 250;
@@ -23,7 +24,8 @@ const state = {
   nodeStarted: null, // promise: resolves with the node, rejects if it cannot start
   usable: false,
   spendable: 0n,
-  scratch: false, // node runs with throwaway keys because no channel was free
+  scratch: false, // read-only node has throwaway keys and no sponsored channel
+  funding: null,
   verifierError: null,
   polling: new Set(),
   view: 0,
@@ -57,6 +59,7 @@ function show(...children) {
 }
 
 const ckb = (shannons) => `${shannonsToCkb(shannons)} CKB`;
+const offerHref = (challengeId, offerId) => `#/o/${encodeURIComponent(challengeId)}/${encodeURIComponent(offerId)}`;
 
 // ---------- node ----------
 
@@ -66,45 +69,59 @@ function scratchKeys() {
 }
 
 async function startNode() {
-  const cfg = state.cfg;
-  let keys = null;
-  let prefix = "/wasm";
-  if (!hasNodeState()) {
-    setNodeStatus("pending", "Getting you a pre-opened payment channel…");
-    try {
-      const { dump } = await getJson("/api/handoff", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-      await importState(dump);
-    } catch (e) {
-      // No channel to hand out: run a node with throwaway keys so offers can still be
-      // checked and paid from the visitor's own node. Its state is never kept.
-      state.scratch = true;
-      state.scratchReason = e.message;
-      state.scratchStatus = e.status;
-      keys = scratchKeys();
-      prefix = `/scratch-${keys.fiber.slice(0, 8)}`;
-    }
-  }
-  setNodeStatus("pending", "Starting your Fiber node in this tab…");
-  const node = new BuyerNode(cfg);
-  await node.start({ keys, prefix });
+  const keys = hasNodeState() ? null : scratchKeys();
+  const node = new BuyerNode(state.cfg);
+  await node.start(keys ? { keys, prefix: `/scratch-${keys.fiber.slice(0, 8)}` } : {});
+  state.scratch = keys !== null;
   state.node = node;
   return node;
 }
 
-async function watchNode(node) {
-  if (state.scratch) {
-    setNodeStatus("fail", state.scratchStatus === 503 ? "No pre-opened payment channel is free right now. You can still check offers, and pay from your own node." : `No payment channel for you (${state.scratchReason}). You can still check offers, and pay from your own node.`);
-    return;
-  }
-  for (;;) {
+async function connectChannel(node) {
+  setNodeStatus("pending", "Connecting to the Proofdesk hub…");
+  await node.connectHub();
+  setNodeStatus("pending", "Checking your channel and the route to the researcher…");
+  const s = await node.waitUsable();
+  state.usable = true;
+  state.spendable = s.spendable;
+}
+
+function claimChannel() {
+  if (state.funding) return state.funding;
+  state.funding = (async () => {
+    setNodeStatus("pending", "Getting you a pre-opened payment channel…");
     try {
-      setNodeStatus("pending", "Connecting to the Proofdesk hub…");
-      await node.connectHub();
-      setNodeStatus("pending", "Checking your channel and the route to the researcher…");
-      const s = await node.waitUsable();
-      state.usable = true;
-      state.spendable = s.spendable;
-      break;
+      if (!hasNodeState()) {
+        const { dump } = await getJson("/api/handoff", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+        await importState(dump);
+      }
+      const scratch = state.node;
+      state.nodeStarted = (async () => {
+        if (scratch) await scratch.stop();
+        state.node = null;
+        return startNode();
+      })();
+      const node = await state.nodeStarted;
+      try {
+        await connectChannel(node);
+      } finally {
+        watchNode(node);
+      }
+    } catch (e) {
+      if (state.scratch) setNodeStatus("idle", "You can still check offers and pay from your own node.");
+      throw e;
+    } finally {
+      state.funding = null;
+      state.repaintPay?.();
+    }
+  })();
+  return state.funding;
+}
+
+async function watchNode(node) {
+  while (!state.usable) {
+    try {
+      await connectChannel(node);
     } catch (e) {
       state.usable = false;
       setNodeStatus("fail", `Payment channel not usable yet: ${e.message}. Retrying…`);
@@ -169,7 +186,7 @@ async function localAlteredInvoice(priceShannons) {
 // paid report still opens after the challenge expires and the server removes it, and nothing
 // the server sends later can change what was paid for.
 async function loadOffer(challengeId, { offerId = null, variant = "genuine" } = {}) {
-  const snap = offerId && variant === "genuine" ? purchases.snapshot(store, offerId) : null;
+  const snap = offerId ? purchases.snapshot(store, offerId) : null;
   let challengeBytes;
   let challengeSig;
   let offer;
@@ -197,6 +214,7 @@ async function loadOffer(challengeId, { offerId = null, variant = "genuine" } = 
   if (offer.meta.challenge_id !== challengeId) throw new Error("offer is for a different challenge");
 
   let receipt = fromBase64(offer.receipt_b64);
+  const originalReceiptSha256 = await sha256Hex(receipt);
   let invoice = offer.invoice;
   let alteration = null;
   if (variant === "altered-invoice") {
@@ -246,7 +264,8 @@ async function loadOffer(challengeId, { offerId = null, variant = "genuine" } = 
     buyer,
     offer,
     receipt,
-    receiptSha256: await sha256Hex(receipt),
+    receiptSha256: variant === "altered-proof" ? await sha256Hex(receipt) : originalReceiptSha256,
+    originalReceiptSha256,
     invoice,
     fields,
     journal,
@@ -275,6 +294,7 @@ function openEvidence(ctx, extra = []) {
       ["Offer", ctx.offer.offer_id],
       ["Receipt size", `${ctx.receipt.length} bytes (succinct)`],
       ["Receipt sha256", ctx.receiptSha256],
+      ...(ctx.variant && ctx.variant !== "genuine" && ctx.originalReceiptSha256 ? [["Original receipt sha256", ctx.originalReceiptSha256]] : []),
       ["Program image_id", strip0x(ctx.challenge.image_id)],
       ["Verified", ctx.journal ? "yes, in this browser" : "no"],
     ]),
@@ -308,6 +328,16 @@ function openEvidence(ctx, extra = []) {
             el("a", { class: "button", href: `/api/offers/${encodeURIComponent(ctx.offer.offer_id)}/meta.json`, download: "meta.json" }, "Download meta.json"),
           ),
         ],
+    ctx.journal && ctx.challengeSig && (ctx.variant ?? "genuine") === "genuine"
+      ? el("p", { class: "buttons" },
+          el("button", { type: "button", onclick: () => {
+            const { challenge_b64, signature } = snapshotOf(ctx);
+            const bundle = { version: 1, challenge_b64, signature, receipt_b64: ctx.offer.receipt_b64, meta: ctx.offer.meta };
+            download(`${ctx.offer.offer_id}-verification.json`, JSON.stringify(bundle), "application/json");
+          } }, "Download verification package"),
+          el("a", { href: "/verify.html" }, "Open standalone verifier"),
+        )
+      : null,
     el("h3", {}, "Journal"),
     kv([
       ["H = sha256(k)", j.H],
@@ -335,8 +365,17 @@ function openEvidence(ctx, extra = []) {
     extra.length ? [el("h3", {}, "Hash match"), kv(extra)] : null,
   );
   const drawer = document.getElementById("evidence");
+  if (drawer.hidden) state.evidenceTrigger = document.activeElement;
   drawer.hidden = false;
   document.getElementById("evidence-close").focus();
+}
+
+function closeEvidence(restoreFocus = true) {
+  const drawer = document.getElementById("evidence");
+  if (drawer.hidden) return;
+  drawer.hidden = true;
+  if (restoreFocus && state.evidenceTrigger?.isConnected) state.evidenceTrigger.focus();
+  state.evidenceTrigger = null;
 }
 
 // ---------- screens ----------
@@ -361,15 +400,35 @@ async function challengesScreen(token) {
     ),
   );
   const mine = myChallenges();
+  const made = purchases.all(store).filter((r) => ["settled", "paid"].includes(r.state));
+  const ready = ["chrono-1705", "molecule-117"]
+    .map((id) => list.find((c) => c.id === id && c.offers_open > 0 && !purchases.blocking(store, id)))
+    .find(Boolean);
+  if (ready) setRole("maintainer", "You are the maintainer: review a sealed report");
   show(
-    el("h1", {}, "Challenges"),
-    el("p", { class: "lede" }, "Each challenge is a rule a maintainer published about their code. A researcher has proved, privately, that some input breaks it. Check the proof here before paying; the payment itself opens the report."),
+    el("h1", {}, ready?.id === "chrono-1705" ? "A timestamp changes when it is saved." : ready ? ready.challenge.title : "Challenges"),
+    ready
+      ? [
+          el("p", { class: "lede" }, "A researcher proved that an input breaks the published rule. Check the proof before you decide. If you buy the report, the payment delivers the key that opens it."),
+          el("p", { class: "buttons" }, el("a", { class: "button primary", href: `#/c/${encodeURIComponent(ready.id)}` }, `Review sealed report · ${shannonsToCkb(ready.challenge.price_shannons)} test CKB`)),
+          el("p", { class: "small muted" }, "Testnet funds provided. No wallet required."),
+        ]
+      : state.cfg.recordedRun
+        ? el("p", { class: "buttons" }, el("a", { class: "button primary", href: "#/recorded" }, "See a recorded purchase"))
+        : null,
+    el("p", { class: "lede" }, "Try a stock challenge based on a public historical bug, or play both roles with your own challenge. A verified proof shows the rule fails on the old revision. Buying the report delivers the key for a separate browser replay."),
     el(
       "section",
       { class: "sides", "aria-label": "Play both sides" },
-      el("div", { class: "side" }, el("h2", {}, "Maintainer"), el("p", {}, "Write your own challenge, signed with a key made in this browser, then buy the report for it."), el("a", { class: "button primary", href: "#/maintainer" }, "Write a challenge")),
-      el("div", { class: "side" }, el("h2", {}, "Researcher"), el("p", {}, "Find an input that breaks a rule, check it in your browser, and send it to be proved and sealed."), el("a", { class: "button primary", href: "#/desk" }, "Open the researcher's desk")),
+      el("div", { class: "side" }, el("h2", {}, "Maintainer"), el("p", {}, "Write your own challenge, signed with a key made in this browser, then buy the report for it."), el("a", { class: "button", href: "#/maintainer" }, "Write a challenge")),
+      el("div", { class: "side" }, el("h2", {}, "Researcher"), el("p", {}, "Check an input in your browser, then send it to our demo prover to make an offer."), el("a", { class: "button", href: "#/desk" }, "Open the researcher's desk")),
     ),
+    made.length
+      ? [
+          el("h2", {}, "Your purchases"),
+          el("ul", { class: "plain" }, made.map((r) => el("li", {}, el("a", { href: `#/o/${encodeURIComponent(r.challenge_id)}/${encodeURIComponent(r.offer_id)}` }, r.challenge_id)))),
+        ]
+      : null,
     mine.length
       ? [
           el("h2", {}, "Your challenges"),
@@ -401,8 +460,10 @@ function sealedDoc(ctx, { opening = false } = {}) {
       { class: "sealed-body" },
       el("p", { class: "doc-head mono" }, `REPORT · ${ctx.challengeId} · offer ${ctx.offer.offer_id}`),
       // In the flow under the head, so it can never cover the offer id however the head wraps.
-      el("div", { class: "strip", "aria-hidden": "true" }, el("span", {}, "SEALED · opens when the payment settles")),
-      el("p", { class: "muted" }, "What you can see is the encrypted input. Nobody, including Proofdesk, can read it without the key the payment reveals and your maintainer key."),
+      el("div", { class: "strip", "aria-hidden": "true" }, el("span", {}, "SEALED · payment delivers the key")),
+      el("p", { class: "muted" }, isVisitorId(ctx.challengeId)
+        ? "This is the encrypted input. Our server and demo prover see anything sent through the desk. To decrypt this copy, the buyer needs the payment key and this challenge's private maintainer key."
+        : "This is the encrypted input. Our demo prover saw it and holds the payment key. Anyone with that key can decrypt this copy using the shared demo maintainer key."),
       el("pre", { class: "mono cipher" }, c ? hexdump(c.subarray(0, 96)) + (c.length > 96 ? `\n… ${c.length - 96} more bytes` : "") : "no verified ciphertext"),
     ),
   );
@@ -427,6 +488,7 @@ async function purchaseScreen(token, challengeId, opts) {
   if (rec?.state === "settled" && ctx.variant === "genuine") return reportScreen(token, ctx, rec);
 
   const genuine = ctx.variant === "genuine";
+  const original = offerHref(challengeId, ctx.offer.offer_id);
   const payBox = el("div", { class: "pay" });
   const paintPay = () => {
     const current = purchases.get(store, ctx.offer.offer_id);
@@ -441,33 +503,44 @@ async function purchaseScreen(token, challengeId, opts) {
         "p",
         { class: "tamper" },
         "Test the checks: ",
-        el("a", { href: `#/c/${encodeURIComponent(challengeId)}/altered-invoice` }, "try an offer with a swapped invoice"),
+        el("a", { href: `${original}/altered-invoice` }, "try an offer with a swapped invoice"),
         " or ",
-        el("a", { href: `#/c/${encodeURIComponent(challengeId)}/altered-proof` }, "one with a tampered proof"),
+        el("a", { href: `${original}/altered-proof` }, "one with a tampered proof"),
         ".",
       )
-    : el("p", { class: "tamper" }, el("a", { href: `#/c/${encodeURIComponent(challengeId)}` }, "Back to the genuine offer"));
+    : el("p", { class: "tamper" }, el("a", { href: original }, "Back to the genuine offer"));
+  const detected = ctx.rows.find((r) => !r.ok && r.id === (ctx.variant === "altered-proof" ? "receipt" : "payment_hash"));
+  const checksSummary = [
+    ["Signed challenge", ["challenge_id", "challenge_network", "challenge_expiry", "signature"]],
+    ["Proof and challenge binding", ["receipt", "challenge", "maintainer"]],
+    ["Invoice terms", ["invoice", "udt", "duplicates", "hash_algorithm", "payment_hash", "amount", "payee", "network", "expiry"]],
+  ].map(([label, ids]) => {
+    const ok = ctx.rows.filter((r) => ids.includes(r.id)).every((r) => r.ok);
+    return el("li", {}, badge(ok ? "ok" : "fail"), " ", label);
+  });
 
   show(
     el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges"), " / ", ctx.challenge.title ?? challengeId),
     el("h1", {}, genuine ? "Review and pay" : "Altered offer"),
     !ctx.buyer.held || strip0x(ctx.challenge.maintainer_pubkey) !== ctx.buyer.pubkey
-      ? el("p", { class: "alteration", role: "note" }, `This challenge is sealed to maintainer key ${strip0x(ctx.challenge.maintainer_pubkey)}. This browser holds ${ctx.buyer.held ? "a different key" : "no key for it"}, so it cannot open the report and the checks below fail. Only the key's holder can open the report. If the key is yours, load its file on the maintainer screen.`)
+      ? el("p", { class: "alteration", role: "note" }, `This offer is sealed to maintainer key ${strip0x(ctx.challenge.maintainer_pubkey)}. This browser holds ${ctx.buyer.held ? "a different key" : "no key for it"}, so it cannot decrypt the report and the checks below fail. If the key is yours, load its file on the maintainer screen.`)
       : ctx.buyer.kind === "yours"
-        ? el("p", { class: "notice small" }, "Your own challenge: the checks run with the maintainer key in this browser, and the report opens with it, here only.")
+        ? el("p", { class: "notice small" }, "Your browser checks this offer against your maintainer key. It uses that private key and the payment key to decrypt the report.")
         : null,
     ctx.alteration ? el("p", { class: "alteration" }, ctx.alteration) : null,
-    !genuine ? el("p", { class: `verdict ${ctx.passed ? "ok" : "fail"}`, role: "status" }, ctx.passed ? "The checks did not catch this alteration. Do not pay." : "Rejected. A check failed, so the pay button stays off and no money moves.") : null,
+    !genuine ? el("p", { class: `verdict ${ctx.passed ? "ok" : "fail"}`, role: "status" }, ctx.passed ? "The checks did not catch this alteration. No payment was sent." : `Rejected. A check failed${detected ? `: ${detected.label}` : ""}. No payment was sent.`) : null,
     el("p", { class: "rule" }, ctx.challenge.rule),
+    el("p", { class: "small" }, "The proof checks for a failure on the old revision. Testing the fixed revision is a separate replay in your browser after the report opens."),
+    genuine ? [el("ul", { class: "plain", "aria-label": "Verification summary" }, checksSummary), payBox] : null,
+    tamper,
     kv([
       ["repository", ctx.challenge.repo],
       ["revision under test", ctx.challenge.old_rev],
       ["bounty", ckb(ctx.challenge.price_shannons)],
     ]),
-    el("div", { class: "split" }, sealedDoc(ctx), el("section", { class: "checkpanel", "aria-label": "Checks" }, el("h2", {}, "Checks, all in your browser"), checklist(ctx.rows), genuine ? payBox : null)),
+    el("div", { class: "split" }, sealedDoc(ctx), el("section", { class: "checkpanel", "aria-label": "Checks" }, el("h2", {}, "Checks, all in your browser"), checklist(ctx.rows))),
     el("p", {}, el("button", { type: "button", class: "link", onclick: () => openEvidence(ctx) }, "Open the evidence")),
     genuine && ctx.passed ? ownNodeBox(ctx, token) : null,
-    tamper,
   );
 }
 
@@ -476,26 +549,36 @@ function payControls(ctx, rec, token) {
   const price = BigInt(String(ctx.challenge.price_shannons));
   let reason = null;
   if (ctx.payRefused) reason = `Not paid, no money moved: ${ctx.payRefused}. Reload the page to check the offer again.`;
+  else if (state.funding) reason = "Getting your payment channel ready…";
   else if (ctx.paying) reason = "Checking the offer again before paying…";
   else if (!ctx.passed) reason = "A check failed. Paying is disabled for this offer.";
   else if (routeReason(ctx.route, price)) reason = routeReason(ctx.route, price);
-  else if (state.scratch) reason = "No pre-opened channel is free, so this page cannot pay. Pay from your own node below.";
-  else if (!state.usable) reason = "Waiting for your payment channel to be ready…";
-  else if (state.spendable < price + maxFeeFor(price)) reason = `Your channel has ${ckb(state.spendable)}, not enough for this bounty plus routing fee.`;
+  else if (!state.scratch && !state.usable) reason = "Waiting for your payment channel to be ready…";
+  else if (!state.scratch && state.spendable < price + maxFeeFor(price)) reason = `Your channel has ${ckb(state.spendable)}, not enough for this bounty plus routing fee.`;
   const button = el("button", { type: "button", class: "primary", disabled: reason != null, onclick: () => pay(ctx, token) }, `Pay ${ckb(price)} & open`);
-  const recorded = reason != null && ctx.passed && state.cfg?.recordedRun ? el("p", { class: "small" }, el("a", { href: "#/recorded" }, "See a recorded run instead"), " (a recording of an earlier real purchase, clearly marked; nothing is paid).") : null;
-  return [button, el("p", { class: "muted small" }, reason ?? "One payment, routed through the Proofdesk hub to the researcher. It is sent once and never repeated."), recorded];
+  const recorded = (reason || ctx.channelError) && ctx.passed && state.cfg?.recordedRun ? el("p", { class: "small" }, el("a", { href: "#/recorded" }, "See a recorded run instead"), " (a recording of an earlier real purchase, clearly marked; nothing is paid).") : null;
+  return [button, el("p", { class: "muted small", role: "status" }, reason ?? ctx.channelError ?? (state.scratch ? "Testnet funds provided. Your payment channel is claimed when you click Pay." : "One payment, routed through the Proofdesk hub to the researcher. It is sent once and never repeated.")), recorded];
 }
 
 function progressView(ctx, rec) {
   const words = {
     intent: ["pending", "Sending the payment…"],
-    sent: ["pending", rec.slow ? "Pending. The payment has not settled yet. It is not lost and will not be sent again; this page keeps checking, and reloading is safe." : "Payment sent. Waiting for it to settle…"],
+    sent: ["pending", rec.slow ? "The payment is still pending. This page keeps checking and resumes after reload. It will never send the payment again." : "Payment sent. Waiting for it to settle…"],
+    paid: ["ok", `Your node reported a successful payment. ${rec.opening_error} Keep this purchase to check its status. No second payment will be sent.`],
     settled: ["ok", "Paid. Opening the report…"],
-    failed: ["fail", `The payment failed and no money moved: ${rec.error ?? "unknown reason"}. This offer stays closed in this browser; get a fresh offer to try again.`],
+    failed: ["fail", `The purchase could not be completed. ${rec.error ?? "Reason unknown"}. This offer stays closed in this browser.`],
     lost: ["fail", "This tab closed before the payment was sent, and your node has no record of it. No money moved. This offer stays closed in this browser; get a fresh offer."],
   }[rec.state];
   const out = [el("p", { class: `verdict ${words[0]}`, role: "status" }, badge(words[0], words[0] === "ok" ? "Paid" : words[0] === "fail" ? "Failed" : "Pending"), " ", words[1])];
+  if (rec.state === "paid" && !state.scratch) {
+    out.push(el("button", { type: "button", onclick: async (event) => {
+      event.currentTarget.disabled = true;
+      await follow(rec.offer_id, () => {
+        if (event.target.isConnected) ctx.repaint();
+      }, { reconcile: true });
+    } }, "Check payment status"));
+  }
+  if (rec.state === "paid") out.push(fiberReceipt(ctx, rec, false));
   if (rec.state === "failed" || rec.state === "lost") out.push(el("a", { class: "button", href: `#/c/${encodeURIComponent(ctx.challengeId)}` }, "Get a fresh offer"));
   return out;
 }
@@ -509,7 +592,7 @@ function ownNodeBox(ctx, token) {
     "details",
     { class: "own-node" },
     el("summary", {}, "Pay from your own node"),
-    el("p", {}, "Pay this invoice from any Fiber testnet node. Your node shows the payment preimage when it settles; paste it here to open the report."),
+    el("p", {}, "If your Fiber testnet node settles this invoice, paste the payment key it returns to open the report."),
     area,
     el("p", {}, el("button", { type: "button", class: "link", onclick: () => navigator.clipboard?.writeText(ctx.invoice).then(() => (msg.textContent = "Invoice copied.")) }, "Copy invoice")),
     el("label", { for: "own-preimage" }, "Payment preimage"),
@@ -559,6 +642,43 @@ async function probe(paymentHash) {
   }
 }
 
+const rpcQuantity = (value) => typeof value === "string" && /^(?:0x[0-9a-f]+|[0-9]+)$/i.test(value) ? BigInt(value) : null;
+
+async function settlementDetails(rec, payment) {
+  const fee = rpcQuantity(payment.fee);
+  const created = rpcQuantity(payment.created_at);
+  const updated = rpcQuantity(payment.last_updated_at);
+  const elapsed = created != null && updated != null && updated >= created ? updated - created : null;
+  let channel = null;
+  if (rec.buyer_channel) {
+    const channels = await state.node.hubChannels().catch(() => []);
+    const used = channels.find((c) => c.channel_id === rec.buyer_channel.id);
+    const balance = rpcQuantity(used?.local_balance);
+    if (balance != null && fee != null && BigInt(rec.buyer_channel.balance) - balance === BigInt(rec.buyer_channel.amount) + fee) {
+      channel = used.channel_id;
+    }
+  }
+  return {
+    fee: fee?.toString() ?? rec.fiber?.fee ?? null,
+    settle_ms: elapsed?.toString() ?? rec.fiber?.settle_ms ?? null,
+    channel_id: channel ?? rec.fiber?.channel_id ?? null,
+  };
+}
+
+async function recordSuccess(rec, payment) {
+  // Success is durable even if the tab closes while checking the returned key or channel.
+  purchases.update(store, rec.offer_id, { state: "paid", opening_error: "We could not verify the opening value." });
+  const k = strip0x(payment.payment_preimage);
+  const valid = /^[0-9a-f]{64}$/.test(k) && (await sha256Hex(unhex(k))) === rec.payment_hash;
+  const fiber = await settlementDetails(rec, payment);
+  const updated = purchases.update(store, rec.offer_id, valid ? { state: "settled", fiber, preimage: k, opening_error: null } : { fiber });
+  if (updated.state === "settled") {
+    const href = offerHref(rec.challenge_id, rec.offer_id);
+    if (location.hash === `#/c/${encodeURIComponent(rec.challenge_id)}` || location.hash === href) go(href);
+  }
+  return updated.state;
+}
+
 // The checks again, at the moment of payment: the same offer is fetched and checked anew
 // (expiry against the clock now), and must be the very invoice and proof the user saw.
 async function recheck(ctx) {
@@ -576,12 +696,26 @@ async function recheck(ctx) {
 }
 
 async function pay(ctx, token = state.view) {
-  if (ctx.paying) return;
+  if (ctx.paying || state.funding) return;
   // Pay stays off while the offer is checked again, and nothing is sent if the visitor has
   // moved to another screen in the meantime.
   ctx.paying = true;
+  ctx.channelError = null;
   ctx.repaint();
-  const again = await recheck(ctx);
+  let again = await recheck(ctx);
+  if (again.ok && token === state.view && state.scratch) {
+    try {
+      const funding = claimChannel();
+      ctx.repaint();
+      await funding;
+    } catch (e) {
+      ctx.paying = false;
+      ctx.channelError = e.status === 503 ? "No pre-opened payment channel is free right now. Try again or pay from your own node below." : `Could not ready a channel: ${e.message}. You can still pay from your own node.`;
+      if (token === state.view) ctx.repaint();
+      return;
+    }
+    if (token === state.view) again = await recheck(ctx);
+  }
   if (token !== state.view) {
     ctx.paying = false;
     return;
@@ -592,47 +726,78 @@ async function pay(ctx, token = state.view) {
     ctx.repaint();
     return;
   }
+  const price = BigInt(String(ctx.challenge.price_shannons));
+  if (!state.usable || state.spendable < price + maxFeeFor(price)) {
+    ctx.paying = false;
+    ctx.repaint();
+    return;
+  }
+  const channels = await state.node.hubChannels().catch(() => []);
+  if (token !== state.view) {
+    ctx.paying = false;
+    return;
+  }
+  const eligible = channels.filter((c) => c.enabled && c.state.state_name === "ChannelReady" && !c.funding_udt_type_script);
+  const channel = eligible.length === 1 ? eligible[0] : null;
+  const balance = rpcQuantity(channel?.local_balance);
+  const buyerChannel = channel && balance != null ? { id: channel.channel_id, balance: balance.toString(), amount: price.toString() } : null;
   // The record is stored before anything is sent; begin() refuses a second one.
   let rec;
   try {
-    rec = purchases.begin(store, { offer_id: ctx.offer.offer_id, challenge_id: ctx.challengeId, payment_hash: ctx.fields.paymentHash, invoice: ctx.invoice, route: "browser", snapshot: snapshotOf(ctx) });
+    rec = purchases.begin(store, { offer_id: ctx.offer.offer_id, challenge_id: ctx.challengeId, payment_hash: ctx.fields.paymentHash, invoice: ctx.invoice, route: "browser", snapshot: snapshotOf(ctx), buyer_channel: buyerChannel });
   } catch (e) {
+    ctx.paying = false;
     ctx.payRefused = e.message;
     ctx.repaint();
     return;
   }
   // Reloading from here must come back to this offer, not a fresh one.
-  history.replaceState(null, "", `#/o/${encodeURIComponent(ctx.challengeId)}/${encodeURIComponent(ctx.offer.offer_id)}`);
+  history.replaceState(null, "", offerHref(ctx.challengeId, ctx.offer.offer_id));
   ctx.repaint();
-  const price = BigInt(String(ctx.challenge.price_shannons));
+  let sent;
   try {
-    const sp = await state.node.sendPayment(ctx.invoice, maxFeeFor(price));
-    if (strip0x(sp.payment_hash) !== ctx.fields.paymentHash) throw new Error("the node paid a different hash");
-    purchases.update(store, rec.offer_id, { state: "sent" });
+    const result = await state.node.sendPayment(ctx.invoice, maxFeeFor(price));
+    if (strip0x(result.payment_hash) !== ctx.fields.paymentHash) throw new Error("the node returned a different payment hash");
+    sent = result;
   } catch (e) {
     // Did the node start a payment anyway? Only an explicit not-found means it did not.
     const p = await probe(ctx.fields.paymentHash);
-    if (p.known === "found") purchases.update(store, rec.offer_id, { state: "sent" });
+    if (p.payment?.status === "Success") sent = p.payment;
+    else if (p.known === "found") purchases.update(store, rec.offer_id, { state: "sent" });
     else if (p.known === "missing") purchases.update(store, rec.offer_id, { state: "failed", error: `the node refused to send it (${e.message})` });
     else purchases.update(store, rec.offer_id, { send_error: e.message }); // stays "intent"; follow() resolves it
   }
+  if (sent?.status === "Success") {
+    if (await recordSuccess(rec, sent) === "paid") {
+      if (token === state.view) ctx.repaint();
+      await follow(rec.offer_id, () => token === state.view && ctx.repaint(), { reconcile: true });
+    }
+    return;
+  }
+  if (sent) purchases.update(store, rec.offer_id, { state: "sent" });
   if (token === state.view) ctx.repaint();
   await follow(rec.offer_id, () => token === state.view && ctx.repaint());
 }
 
 // Poll one purchase until it settles or fails. Never sends anything. A status error leaves
 // it pending; only the node's explicit answer (Success, Failed, not found) moves it.
-// `onChange` runs only when the record changes.
-async function follow(offerId, onChange) {
+async function follow(offerId, onChange, { reconcile = false } = {}) {
   if (state.polling.has(offerId)) return;
   state.polling.add(offerId);
   try {
     const t0 = Date.now();
     for (;;) {
       const rec = purchases.get(store, offerId);
-      if (!rec || (rec.state !== "sent" && rec.state !== "intent")) break;
+      if (!rec || !(rec.state === "sent" || rec.state === "intent" || (rec.state === "paid" && reconcile))) break;
       const p = await probe(rec.payment_hash);
-      if (rec.state === "intent") {
+      if (p.payment?.status === "Success") {
+        if (await recordSuccess(rec, p.payment) === "paid") onChange();
+        break;
+      } else if (rec.state === "paid") {
+        // A failed or missing status lookup cannot undo a previously observed Success.
+        onChange();
+        break;
+      } else if (rec.state === "intent") {
         if (p.known === "found") purchases.update(store, offerId, { state: "sent" });
         else if (p.known === "missing") {
           purchases.update(store, offerId, rec.send_error ? { state: "failed", error: `the node refused to send it (${rec.send_error})` } : { state: "lost" });
@@ -641,17 +806,6 @@ async function follow(offerId, onChange) {
           onChange();
           continue;
         }
-      } else if (p.payment?.status === "Success" && p.payment.payment_preimage) {
-        if ((await sha256Hex(unhex(p.payment.payment_preimage))) !== rec.payment_hash) {
-          purchases.update(store, offerId, { state: "failed", error: "the returned key does not hash to H" });
-          onChange();
-        } else {
-          purchases.update(store, offerId, { state: "settled", preimage: p.payment.payment_preimage });
-          if (location.hash.startsWith(`#/c/${encodeURIComponent(rec.challenge_id)}`) || location.hash.startsWith(`#/o/${encodeURIComponent(rec.challenge_id)}/`)) {
-            go(`#/o/${encodeURIComponent(rec.challenge_id)}/${encodeURIComponent(offerId)}`);
-          }
-        }
-        break;
       } else if (p.payment?.status === "Failed") {
         purchases.update(store, offerId, { state: "failed", error: p.payment.failed_error ?? "payment failed" });
         onChange();
@@ -671,26 +825,59 @@ async function follow(offerId, onChange) {
 // After a reload: pick up every purchase that was in flight. An intent the node answers
 // "not found" for is marked lost and is never sent again.
 async function resumePurchases() {
-  for (const rec of purchases.open(store)) follow(rec.offer_id, () => state.repaintPay?.());
+  for (const rec of purchases.open(store)) {
+    follow(rec.offer_id, () => state.repaintPay?.(), { reconcile: rec.state === "paid" });
+  }
+}
+
+function fiberReceipt(ctx, rec, opened, hashMatched = opened) {
+  if (rec.route !== "browser") return null;
+  const { channel_id: channel, fee, settle_ms: ms } = rec.fiber ?? {};
+  const onChannel = channel ? purchases.all(store).filter((r) => r.fiber?.channel_id === channel && (r.state === "paid" || r.state === "settled")) : [];
+  const next = ["chrono-1705", "molecule-117"].find((id) => id !== ctx.challengeId && !purchases.blocking(store, id));
+  return el("section", { class: "checkpanel fiber-receipt", "aria-label": "Fiber receipt" },
+    el("h2", {}, "Fiber receipt"),
+    kv([
+      ["Bounty", `${shannonsToCkb(ctx.challenge.price_shannons)} test CKB`],
+      ["Routing fee", fee == null ? "Unavailable" : `${fee} shannons`],
+      ["Payment", "Settled according to this browser's Fiber node"],
+      ["Settlement time", ms == null ? "Unavailable" : `${ms} ms`],
+      ["Report", opened ? "Opened in this browser" : "Opening could not be verified"],
+      ["Payment hash", rec.payment_hash],
+      ["Payment key matches", hashMatched ? "Yes" : "Unverified"],
+      ["Buyer channel", channel ?? "Unavailable"],
+    ]),
+    onChannel.length > 1
+      ? [el("p", { class: "verdict ok" }, `${onChannel.length} payments through the same channel`),
+          el("ul", { class: "plain" }, onChannel.map((r) => el("li", {},
+            el("a", { href: offerHref(r.challenge_id, r.offer_id) }, r.challenge_id), " ",
+            el("span", { class: "mono wrap-value" }, r.payment_hash),
+          )))]
+      : null,
+    opened ? el("a", { class: "button", href: next ? `#/c/${encodeURIComponent(next)}` : "#/" }, "Review another challenge") : null,
+  );
 }
 
 // ---------- the opened report ----------
 
 async function reportScreen(token, ctx, rec) {
   const k = rec.preimage;
-  const hashOk = (await sha256Hex(unhex(k))) === strip0x(ctx.journal?.H);
+  const kHash = typeof k === "string" && /^[0-9a-f]{64}$/.test(k) ? await sha256Hex(unhex(k)) : null;
+  const hashOk = kHash != null && kHash === strip0x(ctx.journal?.H);
   const opened = hashOk && ctx.journal ? openReport(ctx.journalJson, k, ctx.buyer.privkey) : { error: hashOk ? "no verified journal" : "the key does not hash to H" };
   let fix = null;
   let fixError = null;
-  try {
-    fix = (await getJson(`/api/offers/${encodeURIComponent(ctx.offer.offer_id)}/settled`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ preimage: k }) })).fix;
-  } catch (e) {
-    fixError = e.message;
+  if (hashOk) {
+    try {
+      fix = (await getJson(`/api/offers/${encodeURIComponent(ctx.offer.offer_id)}/settled`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ preimage: k }) })).fix;
+    } catch (e) {
+      fixError = e.message;
+    }
   }
   if (token !== state.view) return;
   const evidenceExtra = [
     ["key k (from the payment)", k],
-    ["sha256(k)", await sha256Hex(unhex(k))],
+    ["sha256(k)", kHash],
     ["H in the proof", strip0x(ctx.journal?.H)],
     ["match", hashOk ? "yes" : "NO"],
   ];
@@ -698,8 +885,10 @@ async function reportScreen(token, ctx, rec) {
   if (opened.error) {
     return show(
       el("h1", {}, "The report did not open"),
-      el("p", { class: "verdict fail", role: "status" }, badge("fail", "Failed"), " ", opened.error),
+      el("p", { class: "verdict fail", role: "status" }, badge("fail", "Opening failed"), " ", rec.route === "browser" ? "Your node reported a successful payment. " : "", opened.error),
+      el("button", { type: "button", onclick: () => go(offerHref(ctx.challengeId, rec.offer_id)) }, "Try opening again"),
       el("button", { type: "button", class: "link", onclick: () => openEvidence(ctx, evidenceExtra) }, "Open the evidence"),
+      fiberReceipt(ctx, rec, false, hashOk),
     );
   }
   const x = opened.x;
@@ -726,13 +915,13 @@ async function reportScreen(token, ctx, rec) {
       const ok = r.verdict === "passes";
       fill(
         fixedSlot,
-        el("p", { class: `verdict ${ok ? "ok" : "fail"}`, role: "status" }, badge(ok ? "ok" : "fail", ok ? "Rule holds" : r.error ? "Error" : "Still fails"), " ", ok ? "The fixed revision accepts this input correctly." : r.error ?? "The fixed revision still breaks the rule."),
+        el("p", { class: `verdict ${ok ? "ok" : "fail"}`, role: "status" }, badge(ok ? "ok" : "fail", ok ? "Rule holds" : r.error ? "Error" : "Still fails"), " ", ok ? "The rule holds for this input on the fixed revision." : r.error ?? "The fixed revision still breaks the rule."),
         el("pre", { class: "mono wrap" }, r.detail ?? r.error ?? ""),
       );
       applyFix.disabled = true;
-      applyFix.textContent = "Fix applied";
+      applyFix.textContent = "Fixed revision replayed";
     },
-  }, "Apply the fix and replay");
+  }, "Replay on the fixed revision");
 
   const relayMsg = el("p", { class: "small", role: "status" });
   const relayTry = () => {
@@ -741,44 +930,81 @@ async function reportScreen(token, ctx, rec) {
     fill(
       relayMsg,
       r.error
-        ? [badge("ok", "Refused"), ` The relay saw k pass through it, but without your key it gets nothing: ${r.error}`]
+        ? [badge("ok", "Refused"), ` The browser tried the payment key with a random private key. ${r.error}`]
         : [badge("fail", "Opened"), " The report opened with the wrong key. Do not trust this build."],
     );
   };
 
   const text = printable(x);
   const fixPairs = fix && typeof fix === "object" ? Object.entries(fix).map(([a, b]) => [a, typeof b === "string" ? b : JSON.stringify(b)]) : [];
+  const kitMsg = el("p", { class: "small muted", role: "status" });
+  const openedDoc = el("figure", { class: "sealed opened", "aria-label": "Opened report" },
+    el("div", { class: "sealed-body" },
+      el("p", { class: "doc-head mono" }, `REPORT · ${ctx.challengeId} · offer ${ctx.offer.offer_id}`),
+      el("div", { class: "strip", "aria-hidden": "true" }, el("span", {}, "SEALED · payment delivers the key")),
+      el("p", {}, badge("ok", "Opened"), " The payment's key matched the proof and your key opened the sealed input. Its integrity tag checks."),
+      el("details", { class: "raw-input" },
+        el("summary", {}, `View input bytes (${x.length})`),
+        text ? [el("h3", {}, "Input, as text"), el("pre", { class: "mono wrap report-text" }, text)] : null,
+        el("h3", {}, `Input bytes (${x.length})`),
+        el("pre", { class: "mono" }, hexdump(x)),
+      ),
+    ),
+  );
 
   show(
     el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges"), " / ", ctx.challenge.title ?? ctx.challengeId),
     el("h1", {}, "Report opened"),
     el("div", { class: "split" },
-      el("figure", { class: "sealed opened", "aria-label": "Opened report" },
-        el("div", { class: "sealed-body" },
-          el("p", { class: "doc-head mono" }, `REPORT · ${ctx.challengeId} · offer ${ctx.offer.offer_id}`),
-          el("div", { class: "strip", "aria-hidden": "true" }, el("span", {}, "SEALED · opens when the payment settles")),
-          el("p", {}, badge("ok", "Opened"), " The payment's key matched the proof and your key opened the sealed input. Its integrity tag checks."),
-          text ? [el("h3", {}, "Input, as text"), el("pre", { class: "mono wrap report-text" }, text)] : null,
-          el("h3", {}, `Input bytes (${x.length})`),
-          el("pre", { class: "mono" }, hexdump(x)),
-        ),
-      ),
       el("section", { class: "checkpanel", "aria-label": "Replay" },
         el("h2", {}, "Replay in your browser"),
-        el("h3", {}, `Old revision ${ctx.challenge.old_rev}`),
+        el("h3", {}, "Old revision"),
         el("p", { class: `verdict ${oldOk ? "repro" : "fail"}`, role: "status" }, badge(oldOk ? "repro" : "fail", oldOk ? "Failure reproduced" : "Not reproduced"), " ", oldOk ? "The rule breaks on this input, as the proof said." : oldRun.error ?? "The old revision did not break the rule."),
-        el("pre", { class: "mono wrap" }, oldRun.detail ?? oldRun.error ?? ""),
         el("h3", {}, "Fixed revision"),
-        fixPairs.length ? kv(fixPairs) : el("p", { class: "muted small" }, fixError ? `Fix details unavailable: ${fixError}` : "No fix details published."),
         applyFix,
         fixedSlot,
+        el("details", { class: "raw-input" },
+          el("summary", {}, "Revision details"),
+          kv([["Old revision", ctx.challenge.old_rev]]),
+          el("pre", { class: "mono wrap" }, oldRun.detail ?? oldRun.error ?? ""),
+          fixPairs.length ? kv(fixPairs) : el("p", { class: "muted small" }, fixError ? `Fix details unavailable: ${fixError}` : "No fix details published."),
+        ),
         el("h3", {}, "Keep it"),
-        el("button", { type: "button", onclick: () => download(`${ctx.challengeId}-regression-${ctx.offer.offer_id}.bin`, x) }, "Download the input as a regression test"),
-        el("h3", {}, "Could the relay have opened it?"),
-        el("button", { type: "button", onclick: relayTry }, "Try to open with the relay's key"),
+        el(
+          "p",
+          { class: "buttons" },
+          el("button", { type: "button", onclick: () => download(`${ctx.challengeId}-regression-${ctx.offer.offer_id}.bin`, x) }, "Download the input as a regression test"),
+          ctx.challengeSig
+            ? el(
+                "button",
+                {
+                  type: "button",
+                  onclick: () =>
+                    downloadKit({
+                      challengeFile: ctx.challengeBytes,
+                      signatureHex: ctx.challengeSig,
+                      challengeId: ctx.challengeId,
+                      oldRev: ctx.challenge.old_rev,
+                      fixedRev: fix?.fixed_rev,
+                      inputBytes: x,
+                      wasmEntry: state.cfg.wasmEntry,
+                      filename: `${ctx.challengeId}-replay-kit-${ctx.offer.offer_id}.zip`,
+                      onError: (e) => (kitMsg.textContent = `Could not build replay kit: ${e.message}`),
+                    }),
+                },
+                "Download offline replay kit",
+              )
+            : null,
+        ),
+        ctx.challengeSig ? el("p", { class: "small muted" }, "Replay kit: runs offline with Node; uses Proofdesk's copy of the rule, not the upstream project's own test.") : null,
+        kitMsg,
+        el("h3", {}, "Check the maintainer key"),
+        el("button", { type: "button", onclick: relayTry }, "Try to open with a random key"),
         relayMsg,
       ),
+      openedDoc,
     ),
+    fiberReceipt(ctx, rec, true),
     el("p", {}, el("button", { type: "button", class: "link", onclick: () => openEvidence(ctx, evidenceExtra) }, "Open the evidence")),
   );
 }
@@ -792,11 +1018,11 @@ async function recordedScreen(token) {
     r = await getJson("/api/recorded-run");
   } catch (e) {
     if (token !== state.view) return;
-    return show(el("h1", {}, "No recorded run"), el("p", { class: "notice" }, "This server has no recorded run. Everything on it is live."), el("a", { href: "#/" }, "Back to challenges"));
+    return show(el("h1", {}, "No recorded run"), el("p", { class: "notice" }, "No recording is available from this server."), el("a", { href: "#/" }, "Back to challenges"));
   }
   if (token !== state.view) return;
   const when = new Date(r.recorded_at);
-  const banner = el("p", { class: "recording-banner", role: "note" }, `RECORDED RUN, NOT LIVE. This shows a real purchase made on ${when.toUTCString()} on CKB testnet. No payment happens now. The proof, the key and the replays below are checked again in your browser; the payment details are from the recording.`);
+  const banner = el("p", { class: "recording-banner", role: "note" }, `RECORDED RUN, NOT LIVE. This shows a purchase made on ${when.toUTCString()} on CKB testnet. No payment happens now. The browser checks the proof and key before replaying either revision.`);
 
   const challengeBytes = fromBase64(r.challenge.file_b64);
   const challenge = JSON.parse(new TextDecoder().decode(challengeBytes));
@@ -836,7 +1062,7 @@ async function recordedScreen(token) {
   const replays = [];
   if (allPass(live)) {
     opened = openReport(journalJson, k, state.maintainer.privkey);
-    live.push({ id: "open", label: "Your key and k open the report", ok: !opened.error, detail: opened.error ?? `${opened.x.length} bytes` });
+    live.push({ id: "open", label: "The demo maintainer key and k open the report", ok: !opened.error, detail: opened.error ?? `${opened.x.length} bytes` });
     if (opened.x) {
       const xHash = await sha256Hex(opened.x);
       live.push({ id: "report", label: "The opened report is the one recorded", ok: xHash === r.report_sha256, detail: `sha256 ${xHash}` });
@@ -851,6 +1077,7 @@ async function recordedScreen(token) {
     opened = null;
   }
   const p = r.payment;
+  const recKitMsg = el("p", { class: "small muted", role: "status" });
   show(
     el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges"), " / recorded run"),
     el("h1", {}, "Recorded run"),
@@ -860,7 +1087,37 @@ async function recordedScreen(token) {
         el("h2", {}, "Checked now, in your browser"),
         checklist(live),
         replays.length ? [el("h3", {}, "Replay, now"), checklist(replays)] : [el("h3", {}, "Replay, as recorded (not re-run: a check above did not pass)"), kv([["old revision", `${r.replay.old.verdict}: ${r.replay.old.detail ?? ""}`], ["fixed revision", `${r.replay.fixed.verdict}: ${r.replay.fixed.detail ?? ""}`]])],
-        opened?.x ? el("button", { type: "button", onclick: () => download(`${r.challenge.id}-regression-${r.offer.offer_id}.bin`, opened.x) }, "Download the input as a regression test") : null,
+        opened?.x
+          ? [
+              el(
+                "p",
+                { class: "buttons" },
+                el("button", { type: "button", onclick: () => download(`${r.challenge.id}-regression-${r.offer.offer_id}.bin`, opened.x) }, "Download the input as a regression test"),
+                r.challenge.signature
+                  ? el(
+                      "button",
+                      {
+                        type: "button",
+                        onclick: () =>
+                          downloadKit({
+                            challengeFile: challengeBytes,
+                            signatureHex: r.challenge.signature,
+                            challengeId: r.challenge.id,
+                            oldRev: challenge.old_rev,
+                            inputBytes: opened.x,
+                            wasmEntry: state.cfg.wasmEntry,
+                            filename: `${r.challenge.id}-replay-kit-${r.offer.offer_id}.zip`,
+                            onError: (e) => (recKitMsg.textContent = `Could not build replay kit: ${e.message}`),
+                          }),
+                      },
+                      "Download offline replay kit",
+                    )
+                  : null,
+              ),
+              r.challenge.signature ? el("p", { class: "small muted" }, "Replay kit: runs offline with Node; uses Proofdesk's copy of the rule, not the upstream project's own test.") : null,
+              recKitMsg,
+            ]
+          : null,
       ),
       el("section", { class: "checkpanel recorded", "aria-label": "Recorded payment" },
         el("h2", {}, "The payment, as recorded"),
@@ -904,9 +1161,13 @@ function go(hash) {
 async function route() {
   const token = ++state.view;
   state.repaintPay = null;
-  document.getElementById("evidence").hidden = true;
+  closeEvidence(false);
   try {
     const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+    if (parts[0]) {
+      await state.verifierReady;
+      if (token !== state.view) return;
+    }
     if (parts[0] === "recorded") {
       setRole("maintainer", "You are the maintainer: watching a recorded run");
       return await recordedScreen(token);
@@ -918,12 +1179,13 @@ async function route() {
       // One purchase per challenge: while one is in flight or settled, every offer link for
       // that challenge leads to it.
       const held = purchases.blocking(store, parts[1]);
-      const variant = parts[0] === "c" && (parts[2] === "altered-invoice" || parts[2] === "altered-proof") ? parts[2] : "genuine";
+      const trick = parts[parts[0] === "c" ? 2 : 3];
+      const variant = trick === "altered-invoice" || trick === "altered-proof" ? trick : "genuine";
       if (held && variant === "genuine" && !(parts[0] === "o" && parts[2] === held.offer_id)) {
         return go(`#/o/${encodeURIComponent(parts[1])}/${encodeURIComponent(held.offer_id)}`);
       }
       if (parts[0] === "c") return await purchaseScreen(token, parts[1], { variant });
-      if (parts[2]) return await purchaseScreen(token, parts[1], { offerId: parts[2] });
+      if (parts[2]) return await purchaseScreen(token, parts[1], { offerId: parts[2], variant });
     }
     setRole(null, "Pick a side: buy a report as the maintainer, or prove one as the researcher");
     return await challengesScreen(token);
@@ -933,20 +1195,17 @@ async function route() {
 }
 
 async function boot() {
-  document.getElementById("evidence-close").addEventListener("click", () => (document.getElementById("evidence").hidden = true));
-  document.addEventListener("keydown", (e) => e.key === "Escape" && (document.getElementById("evidence").hidden = true));
+  document.getElementById("evidence-close").addEventListener("click", () => closeEvidence());
+  document.addEventListener("keydown", (e) => e.key === "Escape" && closeEvidence());
   try {
-    state.cfg = await getJson("/api/config");
-    state.maintainer = await getJson("/api/demo-maintainer-key");
+    [state.cfg, state.maintainer] = await Promise.all([getJson("/api/config"), getJson("/api/demo-maintainer-key")]);
   } catch (e) {
     setNodeStatus("fail", `The Proofdesk server is not answering: ${e.message}`);
     return;
   }
-  try {
-    await loadVerifier(state.cfg.wasmEntry);
-  } catch (e) {
+  state.verifierReady = loadVerifier(state.cfg.wasmEntry).catch((e) => {
     state.verifierError = e.message;
-  }
+  });
 
   let nodeOk;
   let nodeFail;
@@ -969,8 +1228,10 @@ async function boot() {
       try {
         const node = await startNode();
         nodeOk(node);
-        await resumePurchases(node);
-        watchNode(node);
+        if (!state.scratch) {
+          await resumePurchases();
+          watchNode(node);
+        }
       } catch (e) {
         nodeFail(e);
         setNodeStatus("fail", `Your Fiber node could not start: ${e.message}`);

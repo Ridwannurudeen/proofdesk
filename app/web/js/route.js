@@ -7,7 +7,7 @@ import { shannonsToCkb } from "./util.js";
 export function routeReason(route, price) {
   if (!route || route.can_carry !== false) return null;
   if (route.reason === "liquidity") {
-    return `The Proofdesk hub cannot carry ${shannonsToCkb(price)} CKB to the researcher right now. Every sale moves the hub's money to the researcher's side of their channel, and earlier sales have used it up. No money moves, and the operator's health check reports this. Try again later, or pay from your own node.`;
+    return `The Proofdesk hub cannot carry ${shannonsToCkb(price)} CKB to the researcher right now. There is too little balance on the route. No money moves. Try again later, or pay from your own node.`;
   }
-  return "The Proofdesk hub cannot reach the researcher right now. No money moves. Try again later, or pay from your own node.";
+  return "There is no payment route through the Proofdesk hub right now. No money moves. Try again later, or pay from your own node.";
 }

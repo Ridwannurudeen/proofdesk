@@ -4,7 +4,7 @@
 // hub's WebSocket address points at a closed port, so the page never gets a channel.
 //
 // Checks: cross-origin isolation and the node starting under the page's CSP; the fallback
-// when the pool is empty; screens render; hostile challenge text stays text (no XSS);
+// without a funded channel; screens render; hostile challenge text stays text (no XSS);
 // without the verifier the pay button stays off and no report content exists; real fnn
 // invoices pass or fail the buyer checks as expected; a stored intent with no payment
 // becomes "lost" on reload and is never sent; the evidence drawer opens; phone width works.
@@ -119,6 +119,10 @@ const ctx = await chromium.launchPersistentContext(dirs.profile, { executablePat
 const page = ctx.pages()[0] ?? (await ctx.newPage());
 const pageErrors = [];
 const cspViolations = [];
+let handoffs = 0;
+page.on("request", (r) => {
+  if (new URL(r.url()).pathname === "/api/handoff") handoffs++;
+});
 page.on("pageerror", (e) => pageErrors.push(String(e.message)));
 page.on("console", (m) => /Content Security Policy/i.test(m.text()) && cspViolations.push(m.text()));
 
@@ -153,10 +157,10 @@ try {
     return `fnn ${v}`;
   });
 
-  await step("empty pool: falls back to a throwaway node and says so in words", async () => {
+  await step("browsing uses a throwaway node without claiming a payment channel", async () => {
     assert.equal(await page.evaluate(() => window.proofdesk.state.scratch), true);
-    await page.waitForFunction(() => /No pre-opened payment channel is free right now/.test(document.querySelector("#node-status .words").textContent), null, { timeout: 15000 });
-    assert.equal(await page.locator("#node-status").getAttribute("data-kind"), "fail");
+    assert.equal(handoffs, 0);
+    assert.match(await page.locator("#node-status").textContent(), /CKB testnet/);
     assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.keys")), null, "throwaway keys must not be kept");
   });
 
@@ -257,6 +261,7 @@ try {
     await shot("evidence");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#evidence").isVisible(), false);
+    assert.equal(await page.getByRole("button", { name: "Open the evidence" }).evaluate((b) => b === document.activeElement), true);
   });
 
   // ---------- review 1 (app parts); each step failed before its fix ----------
@@ -453,7 +458,11 @@ try {
 
   await step("an intent with no payment becomes lost on reload, is never sent, and the next offer is different", async () => {
     const H = invoices.sha.hash.replace(/^0x/, "");
-    await page.evaluate(({ H, inv }) => {
+    await page.evaluate(async ({ H, inv }) => {
+      // Restore a saved node identity so the intent is reconciled on that node, not on a
+      // disposable browsing node with no knowledge of earlier payment attempts.
+      const { loadOrCreateKeys } = await import("/js/node.js");
+      loadOrCreateKeys();
       localStorage.setItem("proofdesk.purchase.off-a", JSON.stringify({ offer_id: "off-a", challenge_id: "uitest", payment_hash: H, invoice: inv, route: "browser", state: "intent", created_at: new Date().toISOString() }));
     }, { H, inv: invoices.sha.invoice });
     await page.goto(`${origin}/#/o/uitest/off-a`);
@@ -477,7 +486,7 @@ try {
     await page.goto(`${origin}/#/c/uitest`);
     await page.reload();
     await page.waitForFunction(() => location.hash === "#/o/uitest/off-b", null, { timeout: 30000 });
-    await page.getByText("will not be sent again").waitFor({ timeout: 30000 });
+    await page.getByRole("status").filter({ hasText: "It will never send the payment again." }).waitFor({ timeout: 30000 });
     assert.equal(await page.getByRole("button", { name: /& open$/ }).count(), 0);
     const rec = await page.evaluate(() => JSON.parse(localStorage.getItem("proofdesk.purchase.off-b")));
     assert.equal(rec.state, "sent");
@@ -517,6 +526,9 @@ try {
     const h = (await fetch(origin + "/")).headers;
     assert.equal(h.get("cross-origin-embedder-policy"), "require-corp");
     assert.match(h.get("content-security-policy"), /script-src 'self' 'wasm-unsafe-eval'/);
+    const verifier = await fetch(origin + "/verify.html");
+    assert.equal(verifier.status, 200);
+    assert.match(await verifier.text(), /Verify a sealed report/);
   });
 
   await step("r3-3: the SEALED tape never covers the offer id, on a desktop or a phone", async () => {
@@ -540,7 +552,7 @@ try {
   await step("phone width: no horizontal page scroll", async () => {
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto(`${origin}/#/o/uitest/off-b`);
-    await page.getByText("will not be sent again").waitFor({ timeout: 30000 }).catch(async (e) => {
+    await page.getByRole("status").filter({ hasText: "It will never send the payment again." }).waitFor({ timeout: 30000 }).catch(async (e) => {
       throw new Error(`${e.message.split("\n")[0]}; url ${page.url()}; main: ${(await page.locator("main").textContent()).slice(0, 300)}`);
     });
     const w = await page.evaluate(() => document.documentElement.scrollWidth);
@@ -580,7 +592,7 @@ try {
   });
 
   await step("a second tab does not start a second node", async () => {
-    // the scratch node holds the lock in the first tab
+    // The first tab holds the lock regardless of its node's funding.
     const tab = await ctx.newPage();
     await tab.goto(origin + "/");
     await tab.waitForFunction(() => /another tab/.test(document.querySelector("#node-status .words").textContent), null, { timeout: 20000 });
@@ -607,6 +619,7 @@ try {
     assert.match(text, /The payment, as recorded/);
     assert.match(text, new RegExp(recK));
     assert.equal(await page.evaluate(() => window.__sends), 0);
+    assert.equal(handoffs, 0, "browsing and watching a recording claimed a sponsored channel");
     assert.equal((await fetch(`${origin}/api/config`).then((r) => r.json())).recordedRun, true);
   });
 

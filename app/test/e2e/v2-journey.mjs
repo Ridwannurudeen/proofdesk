@@ -63,15 +63,13 @@ async function step(name, fn) {
 }
 
 let challengeId;
-let nodeStarted = false;
+const poolBefore = pool.count();
 try {
-  await step("the page starts with a pooled channel", async () => {
-    assert.ok(pool.count() > 0, "the pool is empty");
+  await step("the page starts without consuming a pooled channel", async () => {
+    assert.ok(poolBefore > 0, "the pool is empty");
     await page.goto(origin + "/#/");
     await page.waitForFunction(() => window.proofdesk?.state.node, null, { timeout: 60000 });
-    nodeStarted = true;
-    await page.waitForFunction(() => window.proofdesk.state.usable === true, null, { timeout: 240000, polling: 500 });
-    return `spendable ${BigInt(await page.evaluate(() => window.proofdesk.state.spendable.toString())) / 100000000n} CKB`;
+    assert.equal(pool.count(), poolBefore);
   });
 
   await step("maintainer: make a key, write and sign a 1 CKB challenge, publish", async () => {
@@ -122,20 +120,22 @@ try {
   await step("maintainer: every buyer check passes with the visitor's own key; pay once", async () => {
     await page.getByRole("link", { name: "Next: buy it as the maintainer" }).click();
     await page.getByRole("heading", { name: "Review and pay" }).waitFor({ timeout: 60000 });
-    await page.getByText("Your own challenge").waitFor();
+    await page.getByText("Your browser checks this offer against your maintainer key.").waitFor();
     const pay = page.getByRole("button", { name: /^Pay 1 CKB & open$/ });
     await page.waitForFunction(() => !document.querySelector("button.primary")?.disabled, null, { timeout: 120000 }).catch(() => {});
     const rows = await page.locator(".checks li").evaluateAll((ls) => ls.map((l) => `${l.className}:${l.querySelector(".label").textContent}`));
     assert.deepEqual(rows.filter((r) => !r.startsWith("ok:")), [], rows.join(" | "));
     assert.equal(await pay.isDisabled(), false, await page.locator(".pay").textContent());
+    assert.equal(pool.count(), poolBefore);
     await pay.click();
-    await page.getByRole("heading", { name: "Report opened" }).waitFor({ timeout: 120000 });
+    await page.getByRole("heading", { name: "Report opened" }).waitFor({ timeout: 240000 });
+    assert.equal(pool.count(), poolBefore - 1);
     return `${rows.length} checks passed`;
   });
 
   await step("the report opens with the visitor's key; old revision fails, fixed passes", async () => {
     await page.getByText("Failure reproduced").waitFor();
-    await page.getByRole("button", { name: "Apply the fix and replay" }).click();
+    await page.getByRole("button", { name: "Replay on the fixed revision" }).click();
     await page.getByText("Rule holds").waitFor();
     const t0 = Date.now();
     let s;
@@ -149,7 +149,7 @@ try {
   await step("no page errors", async () => assert.deepEqual(pageErrors, []));
 } finally {
   try {
-    if (nodeStarted) {
+    if (await page.evaluate(() => localStorage.getItem("proofdesk.keys") != null).catch(() => false)) {
       await page.goto(origin + "/#/");
       await page.waitForFunction(() => window.proofdesk?.state.node, null, { timeout: 60000 });
       const dump = await page.evaluate(async () => {

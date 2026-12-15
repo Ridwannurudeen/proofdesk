@@ -32,6 +32,18 @@ test("states only move forward and settled is final", () => {
   assert.equal(purchases.get(s, "o1").preimage, "11".repeat(32));
 });
 
+test("an earlier invalid opening value is still a paid purchase", () => {
+  const s = new MemoryStorage();
+  const rec = purchases.begin(s, offer);
+  s.setItem("proofdesk.purchase.o1", JSON.stringify({ ...rec, state: "failed", error: "the returned key does not hash to H" }));
+  assert.equal(purchases.get(s, "o1").state, "paid");
+  assert.equal(purchases.blocking(s, "c1").offer_id, "o1");
+  assert.deepEqual(purchases.open(s).map((r) => r.offer_id), ["o1"]);
+  assert.equal(purchases.update(s, "o1", { state: "failed" }).state, "paid");
+  assert.throws(() => purchases.begin(s, { ...offer, offer_id: "o2", payment_hash: "cd".repeat(32) }), /open or settled purchase/);
+  assert.equal(purchases.update(s, "o1", { state: "settled" }).state, "settled");
+});
+
 test("open() lists what a reload must resume", () => {
   const s = new MemoryStorage();
   purchases.begin(s, offer);

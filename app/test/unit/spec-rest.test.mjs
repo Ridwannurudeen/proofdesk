@@ -79,8 +79,8 @@ test("visitor message: honest about liquidity, silent when the route is fine or 
   assert.equal(routeReason({ can_carry: true }, 100000000n), null);
   assert.equal(routeReason({ can_carry: null }, 100000000n), null);
   assert.equal(routeReason(null, 100000000n), null);
-  assert.match(routeReason({ can_carry: false, reason: "liquidity" }, 250000000n), /cannot carry 2\.5 CKB.*earlier sales.*No money moves/);
-  assert.match(routeReason({ can_carry: false, reason: "unreachable" }, 1n), /cannot reach the researcher.*No money moves/);
+  assert.match(routeReason({ can_carry: false, reason: "liquidity" }, 250000000n), /cannot carry 2\.5 CKB.*too little balance.*No money moves/);
+  assert.match(routeReason({ can_carry: false, reason: "unreachable" }, 1n), /no payment route.*No money moves/);
 });
 
 // A recording built from consistent values (a test fixture; real ones come only from e2e).

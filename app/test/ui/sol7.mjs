@@ -1,0 +1,543 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import { readFile } from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { chromium } from "playwright-core";
+import { findChrome } from "../../tools/lib.mjs";
+
+const root = path.resolve(import.meta.dirname, "../../..");
+const files = new Map([["/", "app/web/index.html"], ["/verify.html", "app/web/verify.html"]]);
+const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
+const server = http.createServer(async (req, res) => {
+  const pathname = new URL(req.url, "http://localhost").pathname;
+  const file = files.get(pathname) ?? (/^\/(js|css|wasm)\/[\w.-]+$/.test(pathname) &&
+    (pathname.startsWith("/wasm/") ? "verify-wasm/pkg/" + path.basename(pathname) : "app/web" + pathname));
+  try {
+    if (!file) throw new Error("unknown fixture path");
+    const bytes = await readFile(path.join(root, file));
+    res.writeHead(200, {
+      "content-type": types[path.extname(file)],
+      "cross-origin-opener-policy": "same-origin",
+      "cross-origin-embedder-policy": "require-corp",
+    });
+    res.end(bytes);
+  } catch {
+    res.writeHead(404).end();
+  }
+});
+
+let browser;
+let origin;
+before(async () => {
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch({ executablePath: findChrome() });
+});
+after(async () => {
+  await browser?.close();
+  server.close();
+});
+
+const digest = (v) => createHash("sha256").update(v).digest("hex");
+const signer = "02" + "11".repeat(32);
+const hub = "02" + "22".repeat(32);
+const seller = "03" + "33".repeat(32);
+const channel = "0x" + "44".repeat(32);
+const challengeIds = ["chrono-1705", "molecule-117"];
+
+async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds } = {}) {
+  const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(4000);
+  const stats = { handoffs: 0, next: 0 };
+  const catalogue = Object.fromEntries(challengeIds.map((id) => {
+    const challenge = { id, title: id, repo: "example/demo", old_rev: "1".repeat(40), rule: "The result survives storage.", image_id: "0".repeat(64), price_shannons: 100000000, network: "testnet", maintainer_pubkey: signer };
+    return [id, { id, challenge, offers_open: available.includes(id) ? count : 0 }];
+  }));
+  const invoices = {};
+  const offers = {};
+  for (const [id, { challenge }] of Object.entries(catalogue)) {
+    for (let i = 0; i < count; i++) {
+      const k = randomBytes(32).toString("hex");
+      const H = digest(Buffer.from(k, "hex"));
+      const offerId = `${id}-${i}`;
+      const invoice = `fixture-invoice-${offerId}`;
+      const journal = { H, M: signer, payee: seller, challenge_sha256: digest(JSON.stringify(challenge)), C: "01" };
+      offers[offerId] = { offer_id: offerId, invoice, receipt_b64: Buffer.from(JSON.stringify(journal)).toString("base64"), meta: { challenge_id: id, payee: seller } };
+      invoices[invoice] = { H, k };
+    }
+  }
+  await context.route("**/js/node.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
+    const invoices = ${JSON.stringify(invoices)};
+    const key = "proofdesk.keys";
+    export const hasNodeState = () => localStorage.getItem(key) !== null;
+    export const isNotFound = (e) => e.message === "payment session not found";
+    export class BuyerNode {
+      async start({ keys } = {}) {
+        this.funded = !keys;
+        this.info = { pubkey: ${JSON.stringify(signer)} };
+        this.fiber = { newInvoice: async () => ({ invoice_address: "different" }) };
+      }
+      async stop() {}
+      async connectHub() {}
+      async hubConnected() { return true; }
+      async hubChannels() {
+        return this.funded ? [{ channel_id: ${JSON.stringify(channel)}, state: { state_name: "ChannelReady" }, enabled: true, local_balance: localStorage.getItem("fixture.balance") ?? "1000000000" }] : [];
+      }
+      async status() { return { connected: true, channels: this.funded ? 1 : 0, spendable: 1_000_000_000n }; }
+      async waitUsable() { return this.status(); }
+      async parseInvoice(invoice) {
+        const H = invoices[invoice]?.H ?? "ab".repeat(32);
+        return { currency: "Fibt", amount: 100000000, data: { payment_hash: H, timestamp: Date.now(), attrs: [
+          { payee_public_key: ${JSON.stringify(seller)} }, { hash_algorithm: "sha256" }, { expiry_time: 3600 },
+        ] } };
+      }
+      async sendPayment(invoice) {
+        if (!this.funded) throw new Error("no funded channel");
+        const { H, k } = invoices[invoice];
+        const p = { status: "Success", payment_preimage: ${badOpening} ? "!" : k, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" };
+        localStorage.setItem("fixture.payment." + H, JSON.stringify(p));
+        localStorage.setItem("fixture.balance", (BigInt(localStorage.getItem("fixture.balance") ?? "1000000000") - 100000100n).toString());
+        return ${immediate} ? { payment_hash: H, status: "Success" } : { payment_hash: H };
+      }
+      async getPayment(hash) {
+        const payment = localStorage.getItem("fixture.payment." + hash.replace(/^0x/, ""));
+        if (!payment) throw new Error("payment session not found");
+        if (${immediate} && !localStorage.getItem("fixture.reconciliation")) throw new Error("status unavailable");
+        return JSON.parse(payment);
+      }
+    }
+  ` }));
+  await context.route("**/fixture-wasm.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
+    const receipts = ${JSON.stringify(Object.values(offers).map((offer) => Buffer.from(offer.receipt_b64, "base64").toString()))};
+    export const verify_challenge_signature = () => true;
+    export function verify_receipt(bytes) {
+      const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      if (!receipts.includes(json)) throw new Error("invalid fixture receipt");
+      return json;
+    }
+    export const open_report = () => Uint8Array.of(65, ...new Uint8Array(1023));
+    export const replay = (_id, _x, which) => JSON.stringify({ verdict: which === "old" ? "fails" : "passes", detail: "Fixture verdict" });
+  ` }));
+  await context.route("**/api/**", (route) => {
+    const url = new URL(route.request().url());
+    const [, , a, b, c] = url.pathname.split("/");
+    const json = (data, status = 200) => route.fulfill({ status, json: data });
+    if (a === "config") return json({ wasmEntry: "/fixture-wasm.js", hubPubkey: hub, recordedRun: true });
+    if (a === "demo-maintainer-key") return json({ pubkey: signer });
+    if (a === "health") return json({ can_carry: true });
+    if (a === "handoff") {
+      stats.handoffs++;
+      return empty ? json({ error: "no pre-opened channel is free right now" }, 503) : json({ id: "fixture", dump: { keys: "fixture-keys", dbs: [] } });
+    }
+    if (a === "challenges") {
+      if (!b) return json(Object.values(catalogue));
+      if (c === "file") return json(catalogue[b].challenge);
+      if (c === "signature") return route.fulfill({ body: "fixture signature" });
+    }
+    if (a === "offers") {
+      if (b === "next") {
+        const id = url.searchParams.get("challenge");
+        return json({ offer: offers[`${id}-${stats.next++ % count}`], decoy_invoice: "different" });
+      }
+      if (c === "settled") return json({ fix: { fixed_rev: "2".repeat(40) } });
+      return json(offers[b]);
+    }
+    return json({ error: "unconfigured fixture" }, 404);
+  });
+  return { page, stats };
+}
+
+const pay = (page) => page.getByRole("button", { name: /Pay .* & open/ });
+const review = (page) => page.getByRole("heading", { name: "Review and pay" }).waitFor();
+const shot = (page, name) => process.env.PROOFDESK_UI_SHOTS && page.screenshot({ path: path.join(process.env.PROOFDESK_UI_SHOTS, `${name}.png`), fullPage: true });
+
+test("1. The first action leads to a sealed offer with its price and a fallback", async (t) => {
+  for (const [available, dest] of [[challengeIds, "#/c/chrono-1705"], [["molecule-117"], "#/c/molecule-117"], [[], "#/recorded"]]) {
+    const { page } = await fixture(t, { available });
+    await page.goto(origin);
+    const first = page.locator("main a.button").first();
+    await first.waitFor();
+    assert.equal(await first.getAttribute("href"), dest);
+    if (available.length) assert.match(await first.textContent(), /Review sealed report.*1 test CKB/);
+    if (available === challengeIds && process.env.PROOFDESK_UI_SHOTS) {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await shot(page, "sol7-landing-desktop");
+    }
+  }
+});
+
+test("2. Browsing allocates nothing and purchase claims only once, including reload", async (t) => {
+  const { page, stats } = await fixture(t);
+  await page.goto(origin);
+  await page.locator("main a.button").first().waitFor();
+  await page.goto(origin + "/#/desk");
+  await page.getByRole("heading", { name: "Researcher's desk" }).waitFor();
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  assert.equal(stats.handoffs, 0);
+  await pay(page).click();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  await page.reload();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  assert.equal(stats.handoffs, 1);
+});
+
+test("2. An empty pool is explicit and the external-node option stays available", async (t) => {
+  const { page, stats } = await fixture(t, { empty: true });
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  assert.equal(stats.handoffs, 0);
+  await pay(page).click();
+  await page.locator(".pay").getByText(/No pre-opened.*free/).waitFor();
+  assert.equal(stats.handoffs, 1);
+  await page.getByText("Pay from your own node", { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.proofdesk.purchases.all(localStorage)), []);
+});
+
+test("3. Both altered copies preserve the same offer and original digest with 1, 3 or 6 offers", async (t) => {
+  for (const count of [1, 3, 6]) {
+    const { page, stats } = await fixture(t, { count });
+    await page.goto(origin + "/#/c/chrono-1705");
+    await review(page);
+    const original = await page.locator(".doc-head").textContent();
+    await page.getByRole("button", { name: "Open the evidence" }).click();
+    const receiptHash = await page.getByText("Receipt sha256", { exact: true }).locator("+ dd").textContent();
+    await page.keyboard.press("Escape");
+    for (const [name, failedCheck, sameDigest] of [[/swapped invoice/, /Paying reveals the proof's key/, true], [/tampered proof/, /Proof verifies/, false]]) {
+      await page.getByRole("link", { name }).click();
+      await page.getByRole("heading", { name: "Altered offer" }).waitFor();
+      assert.equal(await page.locator(".doc-head").textContent(), original);
+      assert.equal(await pay(page).count(), 0);
+      assert.ok(await page.locator(".checks li.fail").filter({ hasText: failedCheck }).count());
+      await page.getByRole("button", { name: "Open the evidence" }).click();
+      assert.equal(await page.getByText("Original receipt sha256", { exact: true }).locator("+ dd").textContent(), receiptHash);
+      const copyHash = await page.getByText("Receipt sha256", { exact: true }).locator("+ dd").textContent();
+      assert.equal(copyHash === receiptHash, sameDigest);
+      await page.keyboard.press("Escape");
+      await page.getByRole("link", { name: "Back to the genuine offer" }).click();
+      await review(page);
+      assert.equal(await page.locator(".doc-head").textContent(), original);
+    }
+    assert.equal(stats.next, 1);
+  }
+});
+
+test("4. Success with an invalid opening value stays paid, with no second purchase", async (t) => {
+  const { page } = await fixture(t, { badOpening: true });
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  await pay(page).click();
+  await page.getByText(/Your node reported a successful payment/).first().waitFor();
+  await page.reload();
+  await page.getByText(/Your node reported a successful payment/).first().waitFor();
+  assert.equal(await pay(page).count(), 0);
+  assert.equal(await page.getByRole("link", { name: "Get a fresh offer" }).count(), 0);
+  assert.doesNotMatch(await page.locator("main").textContent(), /no money moved/i);
+});
+
+test("4. A successful send stays paid when status is unavailable and can recover the opening value", async (t) => {
+  const { page, stats } = await fixture(t, { immediate: true });
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  await pay(page).click();
+  await page.getByText(/Your node reported a successful payment/).first().waitFor();
+  await page.reload();
+  await page.getByText(/Your node reported a successful payment/).first().waitFor();
+  await page.evaluate(() => localStorage.setItem("fixture.reconciliation", "1"));
+  await page.getByRole("button", { name: "Check payment status" }).click();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  assert.equal(stats.handoffs, 1);
+});
+
+test("5. A 375px screen keeps the repair ahead of raw bytes and the error badge meets AA contrast", async (t) => {
+  const { page } = await fixture(t);
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  const reading = await page.evaluate(() => ({
+    width: document.documentElement.scrollWidth,
+    overflowing: [...document.querySelectorAll("main *")].filter((e) => e.getBoundingClientRect().right > innerWidth)
+      .slice(0, 10).map((e) => `${e.tagName}.${e.className}`),
+  }));
+  assert.equal(reading.width, 375, reading.overflowing.join(", "));
+  await pay(page).click();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  const contrast = await page.locator(".badge-repro").evaluate((badge) => {
+    const luminance = (rgb) => rgb.match(/\d+/g).map((value) => Number(value) / 255)
+      .map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
+    const { color, backgroundColor } = getComputedStyle(badge);
+    return (luminance(backgroundColor) + 0.05) / (luminance(color) + 0.05);
+  });
+  assert.ok(contrast >= 4.5, `badge contrast is ${contrast.toFixed(2)}:1`);
+  const fix = page.getByRole("button", { name: "Replay on the fixed revision" });
+  assert.ok((await fix.boundingBox()).y < 800);
+  assert.equal(await page.locator("details.raw-input[open]").count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  await fix.click();
+  await page.getByText("Rule holds", { exact: true }).waitFor();
+  await page.waitForFunction(() => document.querySelector(".sealed.opened .strip").getAnimations().every((a) => a.playState === "finished"));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375);
+  await shot(page, "sol7-report-phone");
+});
+
+test("6. Two distinct payments show reuse of one observed channel and actual fees", async (t) => {
+  const { page, stats } = await fixture(t);
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  await pay(page).click();
+  let receipt = page.getByRole("region", { name: "Fiber receipt" });
+  await receipt.waitFor();
+  const firstHash = await receipt.getByText("Payment hash", { exact: true }).locator("+ dd").textContent();
+  await page.getByRole("button", { name: "Open the evidence" }).click();
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download verification package" }).click()]);
+  const bundle = JSON.parse(await readFile(await download.path(), "utf8"));
+  assert.deepEqual(Object.keys(bundle).sort(), ["challenge_b64", "meta", "receipt_b64", "signature", "version"]);
+  assert.equal(bundle.meta.challenge_id, "chrono-1705");
+  await page.keyboard.press("Escape");
+  await page.getByRole("link", { name: "Review another challenge" }).click();
+  await review(page);
+  await pay(page).click();
+  receipt = page.getByRole("region", { name: "Fiber receipt" });
+  await receipt.getByText(/2 payments.*same channel/i).waitFor();
+  assert.notEqual(await receipt.getByText("Payment hash", { exact: true }).locator("+ dd").textContent(), firstHash);
+  assert.match(await receipt.textContent(), /100 shannons/);
+  assert.match(await receipt.textContent(), /256 ms/);
+  assert.match(await receipt.textContent(), new RegExp(channel));
+  assert.equal(stats.handoffs, 1);
+  await shot(page, "sol7-fiber-receipt-phone");
+});
+
+test("6. The static verifier accepts genuine public files and rejects altered or mismatched files", async (t) => {
+  const { page } = await fixture(t);
+  const requested = [];
+  page.on("request", (request) => requested.push(new URL(request.url()).pathname));
+  const response = await page.goto(origin + "/verify.html");
+  assert.equal(response.status(), 200);
+  const sample = "chrono-1705";
+  const challenge = path.join(root, "challenges", sample + ".json");
+  const receipt = path.join(root, "samples", sample, "receipt.bin");
+  await page.getByText("Use individual files").click();
+  await page.getByLabel("Signed challenge file").setInputFiles(challenge);
+  await page.getByLabel("Challenge signature").setInputFiles(path.join(root, "challenges", sample + ".sig"));
+  await page.getByLabel("Proof receipt").setInputFiles(receipt);
+  await page.getByLabel("Offer metadata").setInputFiles(path.join(root, "samples", sample, "meta.json"));
+  const verify = page.getByRole("button", { name: "Verify proof" });
+  await verify.click();
+  await page.getByText("Challenge signature, proof and bindings verified.").waitFor();
+  await shot(page, "sol7-verifier-phone");
+  const bytes = await readFile(challenge);
+  await page.getByLabel("Signed challenge file").setInputFiles({ name: "changed.json", mimeType: "application/json", buffer: Buffer.concat([bytes, Buffer.from(" ")]) });
+  await verify.click();
+  await page.getByText(/Challenge signature did not verify/).waitFor();
+  await page.getByLabel("Signed challenge file").setInputFiles(challenge);
+  await page.getByLabel("Challenge signature").setInputFiles(path.join(root, "challenges", "molecule-117.sig"));
+  await verify.click();
+  await page.getByText(/Challenge signature did not verify/).waitFor();
+  await page.getByLabel("Challenge signature").setInputFiles(path.join(root, "challenges", sample + ".sig"));
+  await page.getByLabel("Proof receipt").setInputFiles({ name: "changed.bin", mimeType: "application/octet-stream", buffer: Buffer.from([1, 2, 3]) });
+  await verify.click();
+  await page.getByText(/Proof verification failed/).waitFor();
+  const evidence = {
+    version: 1,
+    challenge_b64: bytes.toString("base64"),
+    signature: await readFile(path.join(root, "challenges", sample + ".sig"), "utf8"),
+    receipt_b64: (await readFile(receipt)).toString("base64"),
+    meta: JSON.parse(await readFile(path.join(root, "samples", sample, "meta.json"), "utf8")),
+  };
+  const selectPackage = (value) => page.getByLabel("Verification package").setInputFiles({ name: "verification.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(value)) });
+  await selectPackage(evidence);
+  await verify.click();
+  await page.getByText("Challenge signature, proof and bindings verified.").waitFor();
+  await selectPackage({ ...evidence, meta: { ...evidence.meta, challenge_id: "different" } });
+  await verify.click();
+  await page.getByText(/The offer metadata does not match/).waitFor();
+  await selectPackage({ ...evidence, version: 2 });
+  await verify.click();
+  await page.getByText(/Unsupported verification package version/).waitFor();
+  assert.ok(requested.every((pathname) => !pathname.startsWith("/api/") && !pathname.includes("node.js")), requested.join(", "));
+});
+
+function realUnzip(zipPath, outDir) {
+  const tryCmd = (cmd, args) => {
+    const r = spawnSync(cmd, args, { encoding: "utf8" });
+    if (r.error && r.error.code === "ENOENT") return null;
+    if (r.status !== 0) {
+      throw new Error(`${cmd} ${args.join(" ")} failed (exit ${r.status}): ${r.stderr || r.stdout}`);
+    }
+    return r.stdout;
+  };
+  if (tryCmd("unzip", ["-t", zipPath]) !== null) {
+    tryCmd("unzip", ["-q", "-o", zipPath, "-d", outDir]);
+    return;
+  }
+  const py = ["python3", "python"].find((bin) => tryCmd(bin, ["--version"]) !== null);
+  if (py) {
+    tryCmd(py, [
+      "-c",
+      "import sys, zipfile; zf = zipfile.ZipFile(sys.argv[1]); bad = zf.testzip(); assert bad is None, bad; zf.extractall(sys.argv[2])",
+      zipPath,
+      outDir,
+    ]);
+    return;
+  }
+  throw new Error("no unzip or python available to verify zip");
+}
+
+test("7. Replay kit appears after a report opens and passes real unzip and node replay.mjs", async (t) => {
+  for (const program of challengeIds) {
+    const challengeBytes = await readFile(path.join(root, "challenges", `${program}.json`));
+    const challenge = JSON.parse(challengeBytes.toString("utf8"));
+    const signature = (await readFile(path.join(root, "challenges", `${program}.sig`), "utf8")).trim();
+    const fix = JSON.parse(await readFile(path.join(root, "challenges", `${program}.fix.json`), "utf8"));
+    const badInputText = await readFile(path.join(root, "prover", "inputs", `${program}.bad.json`), "utf8");
+
+    const k = randomBytes(32).toString("hex");
+    const H = digest(Buffer.from(k, "hex"));
+    const offerId = `${program}-kit-0`;
+    const invoice = `fixture-invoice-${offerId}`;
+    const journal = {
+      H,
+      E: "02" + "12".repeat(32),
+      M: challenge.maintainer_pubkey,
+      challenge_sha256: digest(challengeBytes),
+      payee: seller,
+      tag: "ab".repeat(32),
+      C: "01",
+    };
+    const offer = {
+      offer_id: offerId,
+      invoice,
+      receipt_b64: Buffer.from(JSON.stringify(journal)).toString("base64"),
+      meta: { challenge_id: program, payee: seller },
+    };
+
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    t.after(() => context.close());
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    const pageErrors = [];
+    page.on("pageerror", (e) => pageErrors.push(String(e.message)));
+
+    await context.route("**/js/node.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
+      const invoices = ${JSON.stringify({ [invoice]: { H, k } })};
+      const key = "proofdesk.keys";
+      export const hasNodeState = () => localStorage.getItem(key) !== null;
+      export const isNotFound = (e) => e.message === "payment session not found";
+      export class BuyerNode {
+        async start({ keys } = {}) {
+          this.funded = !keys;
+          this.info = { pubkey: ${JSON.stringify(challenge.maintainer_pubkey)} };
+          this.fiber = { newInvoice: async () => ({ invoice_address: "different" }) };
+        }
+        async stop() {}
+        async connectHub() {}
+        async hubConnected() { return true; }
+        async hubChannels() {
+          return this.funded ? [{ channel_id: ${JSON.stringify(channel)}, state: { state_name: "ChannelReady" }, enabled: true, local_balance: "1000000000" }] : [];
+        }
+        async status() { return { connected: true, channels: this.funded ? 1 : 0, spendable: 1_000_000_000n }; }
+        async waitUsable() { return this.status(); }
+        async parseInvoice() {
+          return { currency: "Fibt", amount: ${challenge.price_shannons}, data: { payment_hash: ${JSON.stringify(H)}, timestamp: Date.now(), attrs: [
+            { payee_public_key: ${JSON.stringify(seller)} }, { hash_algorithm: "sha256" }, { expiry_time: 3600 },
+          ] } };
+        }
+        async sendPayment() {
+          if (!this.funded) throw new Error("no funded channel");
+          localStorage.setItem("fixture.payment." + ${JSON.stringify(H)}, JSON.stringify({ status: "Success", payment_preimage: ${JSON.stringify(k)}, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" }));
+          return { payment_hash: ${JSON.stringify(H)} };
+        }
+        async getPayment(hash) {
+          const payment = localStorage.getItem("fixture.payment." + hash.replace(/^0x/, ""));
+          if (!payment) throw new Error("payment session not found");
+          return JSON.parse(payment);
+        }
+      }
+    ` }));
+
+    await context.route("**/wasm/proofdesk_verify_wasm.js*", (route) => {
+      const url = new URL(route.request().url());
+      if (route.request().resourceType() !== "script" || url.searchParams.get("raw") === "1") {
+        return route.fallback();
+      }
+      return route.fulfill({
+        contentType: "text/javascript",
+        body: `
+          import init, * as real from "/wasm/proofdesk_verify_wasm.js?raw=1";
+          export * from "/wasm/proofdesk_verify_wasm.js?raw=1";
+          export default function (...args) { return init(...args); }
+          const expected = ${JSON.stringify(JSON.stringify(journal))};
+          export function verify_receipt(bytes) {
+            const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+            if (json !== expected) throw new Error("invalid fixture receipt");
+            return json;
+          }
+          export function open_report() {
+            return real.encode_input(${JSON.stringify(program)}, ${JSON.stringify(badInputText)});
+          }
+        `,
+      });
+    });
+
+    await context.route("**/api/**", (route) => {
+      const url = new URL(route.request().url());
+      const [, , a, b, c] = url.pathname.split("/");
+      const json = (data, status = 200) => route.fulfill({ status, json: data });
+      if (a === "config") return json({ wasmEntry: "/wasm/proofdesk_verify_wasm.js", hubPubkey: hub, recordedRun: false });
+      if (a === "demo-maintainer-key") return json({ pubkey: challenge.maintainer_pubkey });
+      if (a === "health") return json({ can_carry: true });
+      if (a === "handoff") return json({ id: "fixture", dump: { keys: "fixture-keys", dbs: [] } });
+      if (a === "challenges" && b === program) {
+        if (c === "file") return route.fulfill({ status: 200, contentType: "application/json", body: challengeBytes });
+        if (c === "signature") return route.fulfill({ status: 200, contentType: "text/plain", body: signature + "\n" });
+      }
+      if (a === "offers") {
+        if (b === "next") return json({ offer, decoy_invoice: "different" });
+        if (b === offerId && c === "settled") return json({ fix });
+        if (b === offerId) return json(offer);
+      }
+      return json({ error: "unconfigured fixture" }, 404);
+    });
+
+    await page.goto(`${origin}/#/c/${program}`);
+    await review(page);
+    await pay(page).click();
+    await page.getByRole("heading", { name: "Report opened" }).waitFor();
+
+    await page.getByText("Replay kit: runs offline with Node; uses Proofdesk's copy of the rule, not the upstream project's own test.").waitFor();
+    const kitButton = page.getByRole("button", { name: "Download offline replay kit" });
+    assert.equal(await kitButton.isVisible(), true);
+    const [dl] = await Promise.all([page.waitForEvent("download"), kitButton.click()]);
+    assert.equal(dl.suggestedFilename(), `${program}-replay-kit-${offerId}.zip`);
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `proofdesk-ui-kit-${program}-`));
+    try {
+      const zipPath = path.join(tmp, dl.suggestedFilename());
+      const extractDir = path.join(tmp, "kit");
+      await dl.saveAs(zipPath);
+      realUnzip(zipPath, extractDir);
+
+      assert.deepEqual(fs.readFileSync(path.join(extractDir, `${program}.json`)), challengeBytes);
+      assert.equal(fs.readFileSync(path.join(extractDir, `${program}.sig`), "utf8").trim(), signature);
+
+      const replayOut = execFileSync(process.execPath, ["replay.mjs"], { cwd: extractDir, encoding: "utf8" });
+      assert.match(replayOut, new RegExp(`Challenge:\\s+${program}`));
+      assert.match(replayOut, /Signature check:\s+PASS/);
+      assert.match(replayOut, /Input check:\s+PASS/);
+      assert.match(replayOut, /Old revision:\s+FAILS/);
+      assert.match(replayOut, /Fixed revision:\s+PASSES/);
+      assert.match(replayOut, /Result:\s+PASS \(old fails, fixed passes\)/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+    assert.deepEqual(pageErrors, []);
+    await context.close();
+  }
+});

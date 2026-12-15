@@ -5,27 +5,37 @@
 // States:
 //   intent   stored, sendPayment not yet confirmed by the node
 //   sent     the node accepted the payment; waiting for it to settle
+//   paid     Success, but no verified preimage yet
 //   settled  Success, with a preimage that hashes to H
 //   failed   the node reported Failed (no money moved); the offer is closed for this browser
 //   lost     an intent with no payment known to the node (the tab closed between storing the
 //            intent and sending); the offer is closed for this browser
 const PREFIX = "proofdesk.purchase.";
 
+function readRecord(value) {
+  const rec = JSON.parse(value);
+  // Earlier builds wrote this error only after the node explicitly reported Success.
+  if (rec.state === "failed" && rec.error === "the returned key does not hash to H") {
+    return { ...rec, state: "paid", opening_error: "We could not verify the opening value." };
+  }
+  return rec;
+}
+
 export function get(storage, offerId) {
   const v = storage.getItem(PREFIX + offerId);
-  return v ? JSON.parse(v) : null;
+  return v ? readRecord(v) : null;
 }
 
 export function all(storage) {
   const out = [];
   for (let i = 0; i < storage.length; i++) {
     const k = storage.key(i);
-    if (k.startsWith(PREFIX)) out.push(JSON.parse(storage.getItem(k)));
+    if (k.startsWith(PREFIX)) out.push(readRecord(storage.getItem(k)));
   }
   return out.sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
-const BLOCKING = new Set(["intent", "sent", "settled"]);
+const BLOCKING = new Set(["intent", "sent", "paid", "settled"]);
 
 // The purchase that stops any other offer of this challenge being paid: one in flight or
 // already settled. Failed and lost purchases moved no money and do not block.
@@ -35,7 +45,7 @@ export function blocking(storage, challengeId) {
 
 // Returns the new record, or throws. This is the single gate in front of sendPayment: one
 // record per offer, one per payment hash, and none while the challenge has a blocking one.
-export function begin(storage, { offer_id, challenge_id, payment_hash, invoice, route, snapshot = null }) {
+export function begin(storage, { offer_id, challenge_id, payment_hash, invoice, route, snapshot = null, buyer_channel = null }) {
   if (storage.getItem(PREFIX + offer_id) !== null) throw new Error("this offer already has a payment; a second one is never sent");
   if (all(storage).some((r) => r.payment_hash === payment_hash)) throw new Error("this payment hash already has a purchase; a second one is never sent");
   const b = blocking(storage, challenge_id);
@@ -43,7 +53,7 @@ export function begin(storage, { offer_id, challenge_id, payment_hash, invoice, 
   // `snapshot`: the exact challenge file (base64), its signature and the offer that were
   // checked before paying, kept so the report can be opened again even when the server no
   // longer has them (a visitor challenge is removed when it expires).
-  const rec = { offer_id, challenge_id, payment_hash, invoice, route, state: "intent", created_at: new Date().toISOString(), ...(snapshot ? { snapshot } : {}) };
+  const rec = { offer_id, challenge_id, payment_hash, invoice, route, state: "intent", created_at: new Date().toISOString(), ...(snapshot ? { snapshot } : {}), ...(buyer_channel ? { buyer_channel } : {}) };
   try {
     storage.setItem(PREFIX + offer_id, JSON.stringify(rec));
   } catch (e) {
@@ -58,7 +68,7 @@ export function snapshot(storage, offerId) {
   return get(storage, offerId)?.snapshot ?? null;
 }
 
-const ORDER = { intent: 0, sent: 1, settled: 2, failed: 2, lost: 2 };
+const ORDER = { intent: 0, sent: 1, failed: 2, lost: 2, paid: 3, settled: 4 };
 
 export function update(storage, offerId, patch) {
   const rec = get(storage, offerId);
@@ -70,5 +80,5 @@ export function update(storage, offerId, patch) {
   return next;
 }
 
-export const open = (storage) => all(storage).filter((r) => r.state === "intent" || r.state === "sent");
+export const open = (storage) => all(storage).filter((r) => r.state === "intent" || r.state === "sent" || r.state === "paid");
 export const closedOfferIds = (storage) => all(storage).map((r) => r.offer_id);

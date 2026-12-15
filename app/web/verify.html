@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Proofdesk · Verify a sealed report</title>
+<link rel="stylesheet" href="./css/proofdesk.css">
+<script type="module" src="./js/public-verifier.js"></script>
+</head>
+<body>
+<header class="masthead">
+  <a class="brand" href="./">Proofdesk</a>
+</header>
+<main id="main">
+  <h1>Verify a sealed report</h1>
+  <p class="lede">Check the signed challenge and sealed proof in your browser. Your files stay on this device.</p>
+  <form id="verify" class="checkpanel form">
+    <label for="package">Verification package</label>
+    <input id="package" type="file" accept=".json,application/json" />
+    <details id="individual-files">
+      <summary>Use individual files</summary>
+      <div class="form">
+        <label for="challenge">Signed challenge file</label>
+        <input id="challenge" type="file" accept=".json,application/json" />
+        <label for="signature">Challenge signature</label>
+        <input id="signature" type="file" accept=".sig,.txt,text/plain" />
+        <label for="receipt">Proof receipt</label>
+        <input id="receipt" type="file" accept=".bin,application/octet-stream" />
+        <label for="metadata">Offer metadata (optional)</label>
+        <input id="metadata" type="file" accept=".json,application/json" />
+      </div>
+    </details>
+    <p class="buttons"><button type="submit" class="primary">Verify proof</button></p>
+    <section id="verification-result" aria-live="polite" aria-atomic="true"></section>
+  </form>
+  <p class="small">Compare the signer and program image ID with the values you trust. Payment and report opening are outside this check.</p>
+  <noscript><p class="notice">Enable JavaScript to verify files on this device.</p></noscript>
+</main>
+</body>
+</html>
