@@ -24,9 +24,9 @@ These checks ran on 15 December 2026 in a separate Windows checkout based on `1e
 | Selected app unit tests, including signature, proof, purchase, server and gate checks | 79/79 passed |
 | Browser UI suite | 32/32 passed |
 | Selected maintainer and researcher UI checks | 14/14 passed |
-| Selected catalogue, payment, recovery and verification checks | 26/26 passed |
+| Selected catalogue, payment, recovery and verification checks | 27/27 passed |
 | Deploy suite | 17 passed, one Windows permission-test skip |
-| First load in local Chrome | Offer visible after 1,413 ms cold and 469 ms warm |
+| First load in local Chrome | Offer visible after 1,344 ms cold and 493 ms warm |
 | First local gate attempt | 10/20 read sessions passed. All ten phone sessions missed the 44 px target size. |
 | Local gate after the phone fix | 20/20 reads passed. Ten desktop and ten emulated phone visits, including six throttled phone visits. All 40 phone targets met 44 × 44 CSS px. No purchases or channel claims. |
 

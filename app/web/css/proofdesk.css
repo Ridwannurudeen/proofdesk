@@ -5,7 +5,6 @@
   --ink: #1b1a17;
   --ink-2: #55524a;
   --rule: #b9b4a7;
-  --rule-faint: #dedad0;
   --green: #2f6b3a;
   --green-bg: #e3efe6;
   --vermilion: #c2381c;
@@ -117,8 +116,7 @@ ul.summary { display: flex; gap: 0.5rem 1.5rem; flex-wrap: wrap; }
   background: var(--paper);
   border: 1px solid var(--rule);
 }
-.card { padding: 1.1rem 1.2rem 1.2rem; position: relative; }
-.card { display: flex; flex-direction: column; }
+.card { padding: 1.1rem 1.2rem 1.2rem; display: flex; flex-direction: column; }
 .card > p { margin: 0 0 0.5rem; }
 .card .terms { margin-top: auto; }
 .card details { margin-bottom: 1rem; }

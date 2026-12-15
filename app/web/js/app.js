@@ -655,6 +655,7 @@ async function purchaseScreen(token, challengeId, opts) {
   show(
     el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges"), " / ", ctx.challenge.title ?? challengeId),
     el("h1", {}, genuine ? "Review and pay" : "Altered offer"),
+    state.verifierError ? el("div", { class: "notice buttons" }, "The proof verifier could not load. Payment is disabled.", retryButton()) : null,
     !ctx.buyer.held || strip0x(ctx.challenge.maintainer_pubkey) !== ctx.buyer.pubkey
       ? el("p", { class: "alteration", role: "note" }, `This offer is sealed to maintainer key ${strip0x(ctx.challenge.maintainer_pubkey)}. This browser holds ${ctx.buyer.held ? "a different key" : "no key for it"}, so it cannot decrypt the report and the checks below fail. If the key is yours, load its file on the maintainer screen.`)
       : ctx.buyer.kind === "yours"
@@ -663,7 +664,7 @@ async function purchaseScreen(token, challengeId, opts) {
     ctx.alteration ? el("p", { class: "alteration" }, ctx.alteration) : null,
     !genuine ? el("p", { class: "verdict fail", role: "status" },
       ctx.passed ? "The checks did not catch this alteration." : "Rejected. A check failed.",
-      detected ? ctx.variant === "altered-proof" ? " The altered proof failed verification." : " The invoice does not match the proof." : "",
+      detected && !state.verifierError ? ctx.variant === "altered-proof" ? " The altered proof failed verification." : " The invoice does not match the proof." : "",
       " No payment was sent.",
     ) : null,
     el("details", {}, el("summary", {}, "Full signed rule"), el("p", { class: "rule" }, ctx.challenge.rule)),

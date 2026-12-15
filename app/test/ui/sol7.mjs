@@ -572,6 +572,21 @@ test("Delayed route shows progress, times out and ignores late responses", async
   await page.locator("main a.primary").waitFor();
 });
 
+test("A verifier load failure keeps Pay off and Retry preserves the browser record", async (t) => {
+  const { page, stats } = await fixture(t);
+  await page.route("**/fixture-wasm.js", (route) => route.abort(), { times: 1 });
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  assert.ok(await pay(page).isDisabled());
+  const record = JSON.stringify({ offer_id: "earlier", challenge_id: "molecule-117", state: "failed" });
+  await page.evaluate((value) => localStorage.setItem("proofdesk.purchase.earlier", value), record);
+  await page.getByRole("button", { name: "Retry" }).click();
+  await page.locator(".checks li.ok").first().waitFor();
+  assert.equal(await page.locator(".checks li.fail").count(), 0);
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.purchase.earlier")), record);
+  assert.equal(stats.handoffs, 0);
+});
+
 test("1. The first action leads to a sealed offer with its price and a fallback", async (t) => {
   for (const [available, dest] of [[challengeIds, "#/c/chrono-1705"], [["molecule-117"], "#/c/molecule-117"], [[], "#/recorded"]]) {
     const { page } = await fixture(t, { available });
