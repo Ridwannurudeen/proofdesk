@@ -9,11 +9,11 @@ import { step } from "./hosted-journey.mjs";
 const stock = "(?:chrono-1705|molecule-117)";
 const deskLink = new RegExp("^#/desk/" + stock + "$");
 const stockLink = new RegExp("^#/c/" + stock + "$");
-const catalogueOffer = /^Review sealed report · \d+(?:\.\d+)? test CKB$/;
+const catalogueOffer = /^Review the sealed report · \d+(?:\.\d+)? test CKB$/;
 const allowedAppPath = new RegExp(
   "^/(?:$|index\\.html$|favicon\\.ico$|(?:js|css|wasm|vendor|vendor-bundle)/|api/(?:config|demo-maintainer-key|prover|recorded-run|programs|challenges(?:/" + stock + "(?:/file|/signature)?)?)$)",
 );
-const paymentControl = /^(?:Pay\b|Review (?:the offer|sealed report)\b)/i;
+const paymentControl = /^(?:Pay\b|Review the sealed report\b)/i;
 const videoType = /^(?:video\/[\w.+-]+|application\/(?:vnd\.apple\.mpegurl|x-mpegurl))$/i;
 const verifierType = /^(?:text\/html|application\/(?:xhtml\+xml|zip|x-zip-compressed|gzip|x-tar|octet-stream))$/i;
 
@@ -185,7 +185,7 @@ async function main() {
         await offer.waitFor();
         const href = await offer.getAttribute("href");
         assert.match(href, stockLink);
-        const card = main.getByRole("listitem").filter({ has: page.getByRole("link", { name: "Review the offer", exact: true }).and(page.locator("a[href='" + href + "']")) });
+        const card = main.getByRole("listitem").filter({ has: page.getByRole("link", { name: "Review the sealed report", exact: true }).and(page.locator("a[href='" + href + "']")) });
         await card.getByText(/^\d+(?:\.\d+)? CKB$/).waitFor();
         const desk = card.getByRole("link", { name: "Prove it (researcher)", exact: true });
         assert.match(await desk.getAttribute("href"), deskLink);

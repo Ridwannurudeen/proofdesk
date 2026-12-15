@@ -310,7 +310,7 @@ try {
     const before = BigInt(await balance());
     await step(`challenges screen lists ${id}`, async () => {
       await page.goto(origin + "/#/");
-      await page.getByRole("link", { name: "Review the offer" }).first().waitFor();
+      await page.getByRole("link", { name: "Review the sealed report" }).first().waitFor();
     });
     for (const variant of ["altered-invoice", "altered-proof"]) {
       await step(`${variant}: rejected, pay stays off, no money moves`, async () => {

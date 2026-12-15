@@ -301,11 +301,11 @@ async function loadOffer(challengeId, { offerId = null, variant = "genuine" } = 
   let alteration = null;
   if (variant === "altered-invoice") {
     invoice = decoy ?? (await localAlteredInvoice(challenge.price_shannons));
-    alteration = "On the way to you, the relay swapped this offer's invoice for one of its own. The proof is untouched.";
+    alteration = "Demonstration only. Your browser swapped the invoice in a copy of the offer. The original proof is unchanged.";
   } else if (variant === "altered-proof") {
     receipt = receipt.slice();
     receipt[receipt.length >> 1] ^= 0x01;
-    alteration = "On the way to you, one bit of the proof was flipped. The invoice is untouched.";
+    alteration = "Demonstration only. Your browser changed one bit in a copy of the proof. The original invoice is unchanged.";
   }
 
   const rows = [...checkChallenge(challenge, challengeId)];
@@ -461,49 +461,77 @@ function closeEvidence(restoreFocus = true) {
 
 async function challengesScreen(token, list) {
   if (!list) {
-    show(el("p", { class: "muted" }, "Loading challenges…"));
+    show(loading("Loading challenges…"));
     list = await getJson("/api/challenges");
   }
   if (token !== state.view) return;
   const ready = ["chrono-1705", "molecule-117"]
     .map((id) => list.find((c) => c.id === id && c.offers_open > 0 && !purchases.blocking(store, id)))
     .find(Boolean);
-  if (!ready) await sessionReady;
+  if (!ready && !(await sessionReady)) throw new Error("Could not load the payment settings.");
   if (token !== state.view) return;
   const paused = state.cfg?.researcherOnline === false;
-  const cards = list.map((c) =>
-    el(
+  const titles = { "chrono-1705": "Chrono timestamps", "molecule-117": "Molecule data bounds" };
+  const summaries = {
+    "chrono-1705": "Saving and reading a timestamp should preserve the original time.",
+    "molecule-117": "Every item in a validated list should fit inside its buffer.",
+  };
+  const cards = list.map((c) => {
+    const href = `#/c/${encodeURIComponent(c.id)}`;
+    const held = purchases.blocking(store, c.id);
+    return el(
       "li",
       { class: "card" },
-      el("h2", {}, paused ? c.challenge.title ?? c.id : el("a", { href: `#/c/${encodeURIComponent(c.id)}` }, c.challenge.title ?? c.id)),
-      el("p", { class: "rule" }, c.challenge.rule),
-      kv([
-        ["repository", c.challenge.repo],
-        ["revision under test", c.challenge.old_rev],
-        ["bounty", ckb(c.challenge.price_shannons)],
-        ["offers waiting", String(c.offers_open)],
-      ]),
-      el("p", { class: "buttons" }, paused ? null : el("a", { class: "button", href: `#/c/${encodeURIComponent(c.id)}` }, "Review the offer"), " ", el("a", { class: "button", href: `#/desk/${encodeURIComponent(c.id)}` }, "Prove it (researcher)")),
-    ),
-  );
+      el("h2", {}, titles[c.id] ?? c.challenge.title ?? c.id),
+      el("p", {}, summaries[c.id] ?? c.challenge.rule),
+      el("details", {},
+        el("summary", {}, "Full signed rule"),
+        el("strong", {}, c.challenge.title ?? c.id),
+        el("p", { class: "rule" }, c.challenge.rule),
+        kv([["Repository", c.challenge.repo], ["Revision", c.challenge.old_rev]]),
+      ),
+      el("div", { class: "terms" },
+        el("strong", {}, ckb(c.challenge.price_shannons)),
+        el("span", { class: "small muted" }, c.offers_open ? `${c.offers_open} sealed · Check proof on review` : "No sealed reports available"),
+      ),
+      el("p", { class: "buttons" },
+        !paused && (c.offers_open || held) ? el("a", { class: "button", href }, held ? "View your purchase" : "Review the sealed report") : null,
+        el("a", { href: `#/desk/${encodeURIComponent(c.id)}` }, "Prove it (researcher)"),
+      ),
+    );
+  });
+  const fee = el("p", { class: "small muted fee", "data-pending": true }, "Routing fee cap pending…");
   const mine = myChallenges();
   const made = purchases.all(store).filter((r) => ["settled", "paid"].includes(r.state));
   if (paused) setRole(null, "You are a visitor: the payment desk is paused");
   else if (ready) setRole("maintainer", "You are the maintainer: review a sealed report");
   show(
-    el("h1", {}, paused || !ready ? "Challenges" : ready.id === "chrono-1705" ? "A timestamp changes when it is saved." : ready.challenge.title),
-    paused || !ready
-      ? [
-          paused ? el("p", { class: "notice" }, "The payment desk is paused while the receiving node is offline.") : null,
-          state.cfg?.recordedRun ? el("p", { class: "buttons" }, el("a", { class: "button primary", href: "#/recorded" }, "See a recorded purchase")) : null,
-        ]
-      :
-        [
-          el("p", { class: "lede" }, "A researcher proved that an input breaks the published rule. Check the proof before you decide. If you buy the report, the payment delivers the key that opens it."),
-          el("p", { class: "buttons" }, el("a", { class: "button primary", href: `#/c/${encodeURIComponent(ready.id)}` }, `Review sealed report · ${shannonsToCkb(ready.challenge.price_shannons)} test CKB`)),
-          el("p", { class: "small muted" }, "Testnet funds provided. No wallet required."),
-        ],
-    el("p", { class: "lede" }, "Try a stock challenge based on a public historical bug, or play both roles with your own challenge. A verified proof shows the rule fails on the old revision. Buying the report delivers the key for a separate browser replay."),
+    el("section", { class: "intro" },
+      el("div", {},
+        el("h1", {}, "Check the proof before you pay."),
+        el("p", { class: "lede" }, "As a maintainer, you can verify that a hidden test case breaks your rule on an old revision. Buy the report over Fiber and the payment delivers the key."),
+        el("p", { class: "trust" }, "Sponsored testnet funds · No wallet required"),
+      ),
+      paused || !ready
+        ? el("div", { class: "featured" },
+            el("h2", {}, "Challenges"),
+            el("p", { class: "notice" }, paused ? "The payment desk is paused while the receiving node is offline." : "No new sealed report is available to buy right now."),
+            state.cfg?.recordedRun ? el("a", { class: "button primary", href: "#/recorded" }, "See a recorded purchase") : null,
+          )
+        : el("div", { class: "featured" },
+            el("h2", {}, ready.id === "chrono-1705" ? "A timestamp changes when it is saved." : titles[ready.id]),
+            el("p", {}, summaries[ready.id]),
+            el("div", { class: "terms small" }, el("span", { class: "mono" }, ready.challenge.repo), el("span", {}, "Sealed report")),
+            el("a", { class: "button primary", href: `#/c/${encodeURIComponent(ready.id)}` }, `Review the sealed report · ${shannonsToCkb(ready.challenge.price_shannons)} test CKB`),
+            fee,
+          ),
+    ),
+    el("ol", { class: "steps", "aria-label": "How it works" },
+      el("li", {}, el("strong", {}, "Sign a rule"), "Choose a built-in rule and set the bounty."),
+      el("li", {}, el("strong", {}, "Check the proof"), "Your browser checks the signature, proof and invoice before payment."),
+      el("li", {}, el("strong", {}, "Pay to open"), "The Fiber payment key and your maintainer key unlock the input for replay."),
+    ),
+    el("p", { class: "lede" }, "Try a public historical example or play both roles with your own challenge. After purchase, replay the input in your browser and compare the fixed revision."),
     el(
       "section",
       { class: "sides", "aria-label": "Play both sides" },
@@ -525,11 +553,12 @@ async function challengesScreen(token, list) {
     el("h2", {}, "Published challenges"),
     cards.length ? el("ol", { class: "cards" }, cards) : el("p", { class: "notice" }, "No challenges are published on this server yet."),
   );
-  // Keep the catalogue responsive while the receiver check is in flight.
-  if (!state.cfg) {
-    await sessionReady;
-    if (token === state.view && state.cfg?.researcherOnline === false) return challengesScreen(token, list);
-  }
+  // Show the offer without waiting for the hub fee or the receiver check.
+  if (!(await sessionReady)) throw new Error("Could not load the payment settings.");
+  if (token !== state.view) return;
+  if (!paused && state.cfg.researcherOnline === false) return challengesScreen(token, list);
+  fee.removeAttribute("data-pending");
+  if (ready && !paused) fee.textContent = `Routing fee cap · ${shannonsToCkb(maxFeeFor(ready.challenge.price_shannons))} test CKB`;
 }
 
 function checklist(rows) {
@@ -563,7 +592,7 @@ function sealedDoc(ctx, { opening = false } = {}) {
 
 async function purchaseScreen(token, challengeId, opts) {
   const loadedAt = performance.now();
-  show(el("p", { class: "muted" }, "Checking the offer in your browser…"));
+  show(loading("Checking the offer in your browser…"));
   let ctx;
   try {
     ctx = await loadOffer(challengeId, opts);
@@ -573,6 +602,7 @@ async function purchaseScreen(token, challengeId, opts) {
       el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges")),
       el("h1", {}, "No offer to buy yet"),
       el("p", { class: "notice" }, e.message),
+      retryButton(),
       el("p", { class: "buttons" }, el("a", { class: "button primary", href: `#/desk/${encodeURIComponent(challengeId)}` }, "Prove one at the researcher's desk"), " ", el("a", { class: "button", href: "#/" }, "Back to challenges")),
     );
   }
@@ -607,11 +637,9 @@ async function purchaseScreen(token, challengeId, opts) {
     ? el(
         "p",
         { class: "tamper" },
-        "Test the checks: ",
-        el("a", { href: `${original}/altered-invoice` }, "try an offer with a swapped invoice"),
-        " or ",
-        el("a", { href: `${original}/altered-proof` }, "one with a tampered proof"),
-        ".",
+        el("strong", {}, "Test a copy"),
+        el("a", { href: `${original}/altered-invoice` }, "Try a swapped invoice"),
+        el("a", { href: `${original}/altered-proof` }, "Try a tampered proof"),
       )
     : el("p", { class: "tamper" }, el("a", { href: original }, "Back to the genuine offer"));
   const detected = ctx.rows.find((r) => !r.ok && r.id === (ctx.variant === "altered-proof" ? "receipt" : "payment_hash"));
@@ -633,14 +661,25 @@ async function purchaseScreen(token, challengeId, opts) {
         ? el("p", { class: "notice small" }, "Your browser checks this offer against your maintainer key. It uses that private key and the payment key to decrypt the report.")
         : null,
     ctx.alteration ? el("p", { class: "alteration" }, ctx.alteration) : null,
-    !genuine ? el("p", { class: `verdict ${ctx.passed ? "ok" : "fail"}`, role: "status" }, ctx.passed ? "The checks did not catch this alteration. No payment was sent." : `Rejected. A check failed${detected ? `: ${detected.label}` : ""}. No payment was sent.`) : null,
-    el("p", { class: "rule" }, ctx.challenge.rule),
+    !genuine ? el("p", { class: "verdict fail", role: "status" },
+      ctx.passed ? "The checks did not catch this alteration." : "Rejected. A check failed.",
+      detected ? ctx.variant === "altered-proof" ? " The altered proof failed verification." : " The invoice does not match the proof." : "",
+      " No payment was sent.",
+    ) : null,
+    el("details", {}, el("summary", {}, "Full signed rule"), el("p", { class: "rule" }, ctx.challenge.rule)),
     el("p", { class: "small" }, "The proof checks for a failure on the old revision. Testing the fixed revision is a separate replay in your browser after the report opens."),
-    genuine ? [el("ul", { class: "plain", "aria-label": "Verification summary" }, checksSummary), payBox] : null,
+    genuine ? [
+      el("ul", { class: "plain summary", "aria-label": "Verification summary" }, checksSummary),
+      el("div", { class: "terms small" },
+        el("strong", {}, `Sealed report · ${ckb(ctx.challenge.price_shannons)}`),
+        el("span", {}, `Routing fee cap · ${ckb(maxFeeFor(ctx.challenge.price_shannons))} on testnet`),
+      ),
+      payBox,
+    ] : null,
     tamper,
     kv([
       ["repository", ctx.challenge.repo],
-      ["revision under test", ctx.challenge.old_rev],
+      ["Revision", ctx.challenge.old_rev],
       ["bounty", ckb(ctx.challenge.price_shannons)],
     ]),
     el("div", { class: "split" }, sealedDoc(ctx), el("section", { class: "checkpanel", "aria-label": "Checks" }, el("h2", {}, "Checks, all in your browser"), checklist(ctx.rows))),
@@ -661,7 +700,7 @@ function payControls(ctx, rec, token) {
   let reason = null;
   if (rec?.state === "settled" || ctx.paymentStage === "opening") reason = "Opening the report with the revealed key…";
   else if (ctx.paymentStage === "success") reason = "Payment settled. Checking the revealed key…";
-  else if (rec?.state === "sent") reason = rec.slow ? "Still waiting for settlement. This page resumes checking after reload. It will never send the payment again." : "Payment sent. Waiting for the payment to settle…";
+  else if (rec?.state === "sent") reason = rec.slow ? "Still waiting for settlement. This browser resumes checking without resending while it retains the purchase record." : "Payment sent. Waiting for the payment to settle…";
   else if (rec?.state === "intent") reason = ctx.paying && !rec.send_error && ctx.paymentStage !== "checking" ? "Sending payment through your channel…" : "Checking whether your payment was sent…";
   else if (ctx.payRefused) reason = `Not paid, no money moved: ${ctx.payRefused}. Reload the page to check the offer again.`;
   else if (ctx.paying && !state.usable && needsChannel) reason = "Payment queued. Getting your payment channel ready…";
@@ -679,12 +718,12 @@ function payControls(ctx, rec, token) {
     else button.removeAttribute("aria-disabled");
   }
   const fallback = !rec && !ctx.paying && ((reason && !queueable) || ctx.channelError) && ctx.passed && state.cfg?.recordedRun ? el("p", { class: "payment-fallback small" }, el("a", { href: "#/recorded" }, "See a recorded run instead"), " (a recording of an earlier real purchase, clearly marked; nothing is paid).") : null;
-  return { controls: button, words: reason ?? "One payment, routed through the Proofdesk hub to the researcher. It is sent once and never repeated.", fallback };
+  return { controls: button, words: reason ?? "One payment, routed through the Proofdesk hub to the researcher. Keep the purchase record in this browser to resume without resending.", fallback };
 }
 
 function progressView(ctx, rec) {
   const words = {
-    paid: ["ok", `Your node reported a successful payment. ${rec.opening_error} Keep this purchase to check its status. No second payment will be sent.`],
+    paid: ["ok", `Your node reported a successful payment. ${rec.opening_error} Keep this purchase to check its status. While this record remains, checking status does not resend payment.`],
     failed: ["fail", `The purchase could not be completed. ${rec.error ?? "Reason unknown"}. This offer stays closed in this browser.`],
     lost: ["fail", "This tab closed before the payment was sent, and your node has no record of it. No money moved. This offer stays closed in this browser; get a fresh offer."],
   }[rec.state];
@@ -1050,7 +1089,7 @@ function fiberReceipt(ctx, rec, opened, hashMatched = opened) {
   const showHistory = (id) => {
     const onChannel = purchases.all(store).filter((r) => (r.offer_id === rec.offer_id || r.fiber?.channel_id === id) && (r.state === "paid" || r.state === "settled"));
     if (onChannel.length > 1) fill(history,
-      el("p", { class: "verdict ok" }, `${onChannel.length} payments through the same channel`),
+      el("p", { class: "verdict ok" }, `${onChannel.length} payments observed on the same buyer channel`),
       el("ul", { class: "plain" }, onChannel.map((r) => el("li", {},
         el("a", { href: offerHref(r.challenge_id, r.offer_id) }, r.challenge_id), " ",
         el("span", { class: "mono wrap-value" }, r.payment_hash),
@@ -1066,7 +1105,7 @@ function fiberReceipt(ctx, rec, opened, hashMatched = opened) {
       ["Bounty", `${shannonsToCkb(ctx.challenge.price_shannons)} test CKB`],
       ["Routing fee", fee == null ? "Unavailable" : `${fee} shannons`],
       ["Payment", "Settled according to this browser's Fiber node"],
-      ["Settlement time", ms == null ? "Unavailable" : `${ms} ms`],
+      ["Node-reported payment duration", ms == null ? "Unavailable" : `${ms} ms`],
       ["Report", opened ? "Opened in this browser" : "Opening could not be verified"],
       ["Payment hash", rec.payment_hash],
       ["Payment key matches", hashMatched ? "Yes" : "Unverified"],
@@ -1127,7 +1166,7 @@ function keepDownloads({ challengeId, challengeBytes, challengeSig, offerId, old
     rustTest
       ? el("p", { class: "small muted" }, "Rust regression test: a Cargo test for the upstream crate (fails on the old revision, passes on the fixed one).")
       : null,
-    challengeSig ? el("p", { class: "small muted" }, "Replay kit: runs offline with Node; uses Proofdesk's copy of the rule, not the upstream project's own test.") : null,
+    challengeSig ? el("p", { class: "small muted" }, "The offline replay kit contains the plaintext report. It runs in Node and uses Proofdesk's copy of the rule, not the upstream project's own test.") : null,
     msg,
   ];
 }
@@ -1267,13 +1306,14 @@ async function reportScreen(token, ctx, rec, verifiedHash) {
 // ---------- the recorded run (only when the server has one) ----------
 
 async function recordedScreen(token) {
-  show(el("p", { class: "muted" }, "Loading the recorded run…"));
+  show(loading("Loading the recorded run…"));
   let r;
   try {
     r = await getJson("/api/recorded-run");
   } catch (e) {
     if (token !== state.view) return;
-    return show(el("h1", {}, "No recorded run"), el("p", { class: "notice" }, "No recording is available from this server."), el("a", { href: "#/" }, "Back to challenges"));
+    return show(el("h1", {}, "No recorded run"), el("p", { class: "notice" }, "No recording is available from this server."),
+      el("div", { class: "buttons" }, retryButton(), el("a", { href: "#/" }, "Back to challenges")));
   }
   if (token !== state.view) return;
   const when = new Date(r.recorded_at);
@@ -1332,6 +1372,7 @@ async function recordedScreen(token) {
     opened = null;
   }
   const p = r.payment;
+  if (token !== state.view) return;
   show(
     el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges"), " / recorded run"),
     el("h1", {}, "Recorded run"),
@@ -1375,7 +1416,7 @@ async function recordedScreen(token) {
 
 // ---------- routing ----------
 
-// Which side the visitor is playing, in words (and a colour stripe), in the masthead.
+// Announce role changes alongside the route content.
 function setRole(role, words) {
   const box = document.getElementById("role");
   if (!box) return;
@@ -1384,7 +1425,15 @@ function setRole(role, words) {
   box.querySelector(".role-words").textContent = words;
 }
 
-const v2 = initV2({ state, show, getJson, kv, checklist, badge, ckb, setRole });
+const loading = (words) => el("p", { class: "loading", role: "status" }, words);
+const retryButton = () => el("button", { type: "button", onclick: () => location.reload() }, "Retry");
+const v2 = initV2({ state, show, getJson, kv, checklist, badge, ckb, setRole, loading, retryButton });
+const menu = document.querySelector(".menu");
+
+function loadError(message) {
+  show(el("h1", {}, "Could not load this page"), el("p", { class: "notice", role: "alert" }, message),
+    el("div", { class: "buttons" }, retryButton(), el("a", { href: "#/" }, "Back to challenges")));
+}
 
 function go(hash) {
   if (location.hash === hash) route();
@@ -1396,10 +1445,18 @@ async function route() {
   state.offerIntent?.abort();
   state.repaintPay = null;
   closeEvidence(false);
+  menu.setAttribute("aria-expanded", "false");
+  show(loading("Loading Proofdesk…"));
+  const timeout = setTimeout(() => {
+    if (token !== state.view || !main().querySelector(".loading, .fee[data-pending]")) return;
+    state.view++;
+    loadError("Loading took longer than 60 seconds. Check your connection and retry in this browser.");
+  }, 60000);
   try {
     const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
     if (parts[0]) {
-      if (!(await sessionReady) || token !== state.view) return;
+      if (!(await sessionReady)) throw new Error("Could not load the payment settings.");
+      if (token !== state.view) return;
       startBrowserNode();
       state.verifierReady ??= loadVerifier(state.cfg.wasmEntry).catch((e) => {
         state.verifierError = e.message;
@@ -1429,7 +1486,9 @@ async function route() {
     setRole(null, "Pick a side: buy a report as the maintainer, or prove one as the researcher");
     return await challengesScreen(token);
   } catch (e) {
-    if (token === state.view) show(el("h1", {}, "Something went wrong"), el("p", { class: "notice" }, e.message), el("a", { href: "#/" }, "Back to challenges"));
+    if (token === state.view) loadError(e.message);
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -1471,7 +1530,19 @@ function startBrowserNode() {
 
 async function boot() {
   document.getElementById("evidence-close").addEventListener("click", () => closeEvidence());
-  document.addEventListener("keydown", (e) => e.key === "Escape" && closeEvidence());
+  document.querySelector(".skip").addEventListener("click", (e) => {
+    e.preventDefault();
+    main().focus();
+  });
+  menu.addEventListener("click", () => menu.setAttribute("aria-expanded", String(menu.getAttribute("aria-expanded") !== "true")));
+  document.querySelector(".sidenav").addEventListener("click", () => menu.setAttribute("aria-expanded", "false"));
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (menu.getAttribute("aria-expanded") === "true") {
+      menu.setAttribute("aria-expanded", "false");
+      menu.focus();
+    } else closeEvidence();
+  });
   sessionReady = Promise.all([getJson("/api/config"), getJson("/api/demo-maintainer-key")]).then(
     ([cfg, maintainer]) => {
       state.cfg = cfg;

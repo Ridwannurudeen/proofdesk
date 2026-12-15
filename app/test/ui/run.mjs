@@ -220,7 +220,7 @@ try {
 
   await step("challenges screen renders hostile text as text", async () => {
     await page.goto(origin + "/#/");
-    await page.getByRole("link", { name: "Review the offer" }).waitFor();
+    await page.getByRole("link", { name: "Review the sealed report" }).waitFor();
     assert.ok((await page.locator("main").textContent()).includes('<img src=x onerror="window.__xss=1">'));
     assert.ok(!/\bnull\b|undefined|\[object/.test(await page.locator("main").textContent()), "stray null/undefined text");
     await shot("challenges");
@@ -228,7 +228,7 @@ try {
   });
 
   await step("purchase screen: without the verifier the proof check fails and Pay is off", async () => {
-    await page.getByRole("link", { name: "Review the offer" }).click();
+    await page.getByRole("link", { name: "Review the sealed report" }).click();
     await page.getByRole("heading", { name: "Review and pay" }).waitFor({ timeout: 30000 });
     const receiptRow = page.locator(".checks li", { hasText: "Proof verifies against" });
     assert.equal(await receiptRow.getAttribute("class"), "fail");
@@ -296,7 +296,8 @@ try {
   await step("r1-8: a malformed hash shows an error screen, not an unhandled error", async () => {
     const before = pageErrors.length;
     await page.goto(`${origin}/#/c/%E0%A4%A`);
-    await page.getByRole("heading", { name: "Something went wrong" }).waitFor({ timeout: 10000 });
+    await page.getByRole("heading", { name: "Could not load this page" }).waitFor({ timeout: 10000 });
+    assert.ok(await page.getByRole("button", { name: "Retry" }).isVisible());
     assert.equal(pageErrors.length, before, pageErrors.slice(before).join(" | "));
   });
 
@@ -491,7 +492,7 @@ try {
     await page.goto(`${origin}/#/c/uitest`);
     await page.reload();
     await page.waitForFunction(() => location.hash === "#/o/uitest/off-b", null, { timeout: 30000 });
-    await page.getByRole("status").filter({ hasText: "It will never send the payment again." }).waitFor({ timeout: 30000 });
+    await page.getByRole("status").filter({ hasText: "resumes checking without resending while it retains the purchase record." }).waitFor({ timeout: 30000 });
     assert.equal(await page.getByRole("button", { name: /& open$/ }).count(), 0);
     const rec = await page.evaluate(() => JSON.parse(localStorage.getItem("proofdesk.purchase.off-b")));
     assert.equal(rec.state, "sent");
@@ -557,14 +558,14 @@ try {
   await step("phone width: no horizontal page scroll", async () => {
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto(`${origin}/#/o/uitest/off-b`);
-    await page.getByRole("status").filter({ hasText: "It will never send the payment again." }).waitFor({ timeout: 30000 }).catch(async (e) => {
+    await page.getByRole("status").filter({ hasText: "resumes checking without resending while it retains the purchase record." }).waitFor({ timeout: 30000 }).catch(async (e) => {
       throw new Error(`${e.message.split("\n")[0]}; url ${page.url()}; main: ${(await page.locator("main").textContent()).slice(0, 300)}`);
     });
     const w = await page.evaluate(() => document.documentElement.scrollWidth);
     assert.ok(w <= 375, `page is ${w}px wide`);
     await shot("phone-pending");
     await page.goto(`${origin}/#/`);
-    await page.getByRole("link", { name: "Review the offer" }).waitFor();
+    await page.locator("main .card").first().waitFor();
     const w2 = await page.evaluate(() => document.documentElement.scrollWidth);
     assert.ok(w2 <= 375, `challenges page is ${w2}px wide`);
   });

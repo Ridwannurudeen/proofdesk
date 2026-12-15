@@ -61,7 +61,7 @@ try {
   const page = await browser.newPage();
   await page.addInitScript(() => {
     const observer = new MutationObserver(() => {
-      if (!document.querySelector("main a.primary")?.textContent.includes("Review sealed report")) return;
+      if (!document.querySelector("main a.primary")?.textContent.includes("Review the sealed report")) return;
       observer.disconnect();
       performance.mark("sealed-offer");
       requestAnimationFrame(() => requestAnimationFrame(() => performance.mark("sealed-offer-painted")));

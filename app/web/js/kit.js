@@ -289,7 +289,7 @@ function buildReadme({ challengeId, program, repo, oldRev, fixedRev, maintainerP
     `- A valid signature on ${challengeId}.json only shows it was signed by the`,
     `  public key named inside the file. Compare the printed maintainer_pubkey`,
     `  with your own maintainer key.`,
-    `- No payment preimage (k), private key, or secret material is included here.`,
+    `- This kit contains the plaintext report. It excludes the payment preimage and maintainer private key.`,
     ``,
     `Files in this archive`,
     `---------------------`,

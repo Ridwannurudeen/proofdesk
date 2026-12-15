@@ -64,7 +64,7 @@ export function jobWords(v) {
 }
 
 export function initV2(ui) {
-  const { state, show, getJson, kv, checklist, badge, ckb, setRole } = ui;
+  const { state, show, getJson, kv, checklist, badge, ckb, setRole, loading, retryButton } = ui;
 
   async function programs() {
     if (!state.programs) state.programs = await getJson("/api/programs");
@@ -291,17 +291,17 @@ export function initV2(ui) {
 
   async function maintainerScreen(token) {
     setRole("maintainer", "You are the maintainer: writing a challenge");
-    show(el("p", { class: "muted" }, "Loading…"));
+    show(loading("Loading…"));
     const missing = v2Missing();
     let progs = [];
     try {
       progs = await programs();
     } catch (e) {
       if (token !== state.view) return;
-      return show(el("h1", {}, "Write a challenge"), el("p", { class: "notice" }, `The server did not list its programs: ${e.message}`));
+      return show(el("h1", {}, "Write a challenge"), el("p", { class: "notice" }, `The server did not list its programs: ${e.message}`), retryButton());
     }
     if (token !== state.view) return;
-    if (missing) return show(el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges"), " / maintainer"), el("h1", {}, "Write a challenge"), el("p", { class: "notice" }, missing));
+    if (missing) return show(el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges"), " / maintainer"), el("h1", {}, "Write a challenge"), el("p", { class: "notice" }, missing), retryButton());
     const mine = myChallengesSection();
     let form;
     const keyBox = keySection(() => form?.refresh());
@@ -407,7 +407,7 @@ export function initV2(ui) {
 
   async function deskIndex(token) {
     setRole("researcher", "You are the researcher: choosing a challenge");
-    show(el("p", { class: "muted" }, "Loading…"));
+    show(loading("Loading…"));
     const stock = await getJson("/api/challenges");
     if (token !== state.view) return;
     const mine = myChallenges();
@@ -425,7 +425,7 @@ export function initV2(ui) {
 
   async function deskScreen(token, id) {
     setRole("researcher", "You are the researcher: proving a broken rule");
-    show(el("p", { class: "muted" }, "Checking the challenge in your browser…"));
+    show(loading("Checking the challenge in your browser…"));
     const missing = v2Missing();
     let challenge;
     let bytes;
@@ -443,7 +443,7 @@ export function initV2(ui) {
       progs = await programs();
     } catch (e) {
       if (token !== state.view) return;
-      return show(el("p", { class: "crumbs" }, el("a", { href: "#/desk" }, "Researcher's desk")), el("h1", {}, "No such challenge"), el("p", { class: "notice" }, e.message));
+      return show(el("p", { class: "crumbs" }, el("a", { href: "#/desk" }, "Researcher's desk")), el("h1", {}, "No such challenge"), el("p", { class: "notice" }, e.message), retryButton());
     }
     if (token !== state.view) return;
     const program = progs.find((p) => p.program === programOf(id)) ?? null;
@@ -548,11 +548,11 @@ export function initV2(ui) {
       kv([
         ["challenge id", id],
         ["repository", challenge.repo],
-        ["revision under test", challenge.old_rev],
+        ["Revision", challenge.old_rev],
         ["bounty", ckb(challenge.price_shannons)],
         ["open", exp],
         ["maintainer key", challenge.maintainer_pubkey],
-        ["status", summary.fulfilled && /-u[0-9a-f]{16}$/.test(id) ? "fulfilled" : `${summary.offers_open} sealed offer(s) waiting`],
+        ["status", summary.fulfilled && /-u[0-9a-f]{16}$/.test(id) ? "fulfilled" : `Sealed reports available · ${summary.offers_open}`],
       ]),
       el("div", { class: "split" },
         el("section", { class: "checkpanel", "aria-label": "Checks on the challenge" }, el("h2", {}, "The challenge, checked in your browser"), checklist(checks)),
@@ -562,7 +562,10 @@ export function initV2(ui) {
           form.box,
           el("p", { class: "buttons" }, tryBtn),
           verdict,
-          el("div", { class: "pay" }, proveBtn, proveWhy, prover, sendMsg),
+          el("div", { class: "pay" },
+            el("p", { class: "small" }, "Use public examples only. Our server and demo prover see your input. The demo researcher's Fiber node receives the payment."),
+            proveBtn, proveWhy, prover, sendMsg, missing ? retryButton() : null,
+          ),
         ),
       ),
       honestNote(id),

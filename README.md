@@ -17,16 +17,18 @@ The demo has two fixed rules based on public historical bugs. Stock offers share
 
 ### Local verification baseline
 
-These checks ran on 15 December 2026 on the Windows working checkout based on `1e23546` with local handoff changes. The hosted release gate is pending.
+These checks ran on 15 December 2026 in a separate Windows checkout based on `1e23546` with the website and gate changes applied. The [release gate](deploy/gate.md) used the browser verifier, a signed sample, an ordinary timestamp and local payment stand-ins. Hosted purchases and interruption recovery remain unmeasured on this build.
 
 | Check | Result |
 | --- | --- |
-| Selected app unit tests, including signature, proof, purchase and server checks | 73/73 passed |
+| Selected app unit tests, including signature, proof, purchase, server and gate checks | 79/79 passed |
 | Browser UI suite | 32/32 passed |
-| Selected mock catalogue, payment and recovery scenarios | 23/23 passed |
-| Deploy suite | 13 passed, one Windows permission-test skip |
-| First load in local Chrome | Offer visible after 1,280 ms cold and 464 ms warm |
+| Selected maintainer and researcher UI checks | 14/14 passed |
+| Selected catalogue, payment, recovery and verification checks | 26/26 passed |
+| Deploy suite | 17 passed, one Windows permission-test skip |
+| First load in local Chrome | Offer visible after 1,413 ms cold and 469 ms warm |
 | First local gate attempt | 10/20 read sessions passed. All ten phone sessions missed the 44 px target size. |
+| Local gate after the phone fix | 20/20 reads passed. Ten desktop and ten emulated phone visits, including six throttled phone visits. All 40 phone targets met 44 × 44 CSS px. No purchases or channel claims. |
 
 ## The three roles
 

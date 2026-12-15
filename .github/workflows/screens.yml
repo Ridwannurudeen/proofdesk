@@ -41,28 +41,24 @@ jobs:
           const sizes = [["d", { viewport: { width: 1440, height: 900 } }], ["m", { viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }]];
           for (const [tag, options] of sizes) {
             const ctx = await browser.newContext({ ...options, serviceWorkers: "block" });
+            const page = await ctx.newPage();
+            page.setDefaultTimeout(60000);
             const shoot = async (name, url, ready) => {
-              const page = await ctx.newPage();
-              page.setDefaultTimeout(60000);
               const t0 = Date.now();
               await page.goto(url, { waitUntil: "domcontentloaded" });
-              let content = -1;
-              try { await page.locator(ready ?? "main h1, main h2").first().waitFor(); content = Date.now() - t0; } catch {}
-              await page.waitForTimeout(1500);
+              await page.locator(ready).first().waitFor();
+              const content = Date.now() - t0;
               await page.screenshot({ path: `${out}/${name}-${tag}.png`, fullPage: true });
               console.log(tag, name, "content visible after ms:", content);
-              return page;
             };
-            const home = await shoot("home", `${site}/#/`);
-            const offer = await home.getByRole("link", { name: "Review the offer" }).first().getAttribute("href").catch(() => null);
-            console.log("offer link", offer);
-            if (offer) {
-              await shoot("offer", `${site}/${offer}`, "main h1, main h2");
-              await shoot("offer-altered", `${site}/${offer}/altered-proof`);
-            }
-            await shoot("desk", `${site}/#/desk/chrono-1705`);
-            await shoot("maintainer", `${site}/#/maintainer`);
-            await shoot("recorded", `${site}/#/recorded`);
+            await shoot("home", `${site}/#/`, "main .featured a.primary");
+            const offer = await page.getByRole("link", { name: /^Review the sealed report ·/ }).getAttribute("href");
+            if (!/^#\/c\/(chrono-1705|molecule-117)$/.test(offer)) throw new Error("Missing stock offer");
+            await shoot("offer", `${site}/${offer}`, "main .pay");
+            await shoot("offer-altered", `${site}/${offer}/altered-proof`, "main .alteration");
+            await shoot("desk", `${site}/#/desk/chrono-1705`, "#input-h");
+            await shoot("maintainer", `${site}/#/maintainer`, "#key-h");
+            await shoot("recorded", `${site}/#/recorded`, "main .recording-banner");
             await shoot("verify", `${site}/verify.html`, "main h1");
             await ctx.close();
           }

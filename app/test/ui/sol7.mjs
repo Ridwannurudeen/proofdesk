@@ -527,6 +527,51 @@ test("18. Home, unavailable offers, altered offers and external purchases do not
   assert.equal(stats.handoffs, 0, "a purchase record suppresses a new pooled claim");
 });
 
+test("Phone controls have 44px targets, a keyboard menu and a visible fee", async (t) => {
+  const { page, stats } = await fixture(t);
+  await page.goto(origin);
+  const first = page.locator("main a.primary");
+  await first.waitFor();
+  for (const width of [320, 375]) {
+    await page.setViewportSize({ width, height: 667 });
+    const box = await first.boundingBox();
+    assert.ok(box.height >= 44 && box.y + box.height <= 667, JSON.stringify(box));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  }
+  await page.getByText(/Routing fee cap.*0\.005 test CKB/).first().waitFor();
+  const menu = page.getByRole("button", { name: "Menu" });
+  await menu.press("Enter");
+  const nav = page.getByRole("navigation");
+  await nav.waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await nav.isVisible(), false);
+  assert.ok(await menu.evaluate((button) => button === document.activeElement));
+  await first.click();
+  await review(page);
+  assert.ok((await pay(page).boundingBox()).height >= 44);
+  assert.equal(stats.handoffs, 0);
+});
+
+test("Delayed route shows progress, times out and ignores late responses", async (t) => {
+  const { page } = await fixture(t);
+  await page.clock.install();
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route("**/api/programs", async (route) => {
+    await held;
+    await route.fulfill({ json: [] });
+  });
+  await page.goto(origin + "/#/maintainer");
+  await page.locator("main [role=status]").first().waitFor();
+  await page.clock.fastForward(61000);
+  await page.getByRole("button", { name: "Retry" }).waitFor();
+  release();
+  await page.waitForLoadState("networkidle");
+  assert.ok(await page.getByRole("button", { name: "Retry" }).isVisible());
+  await page.getByRole("link", { name: "Back to challenges" }).click();
+  await page.locator("main a.primary").waitFor();
+});
+
 test("1. The first action leads to a sealed offer with its price and a fallback", async (t) => {
   for (const [available, dest] of [[challengeIds, "#/c/chrono-1705"], [["molecule-117"], "#/c/molecule-117"], [[], "#/recorded"]]) {
     const { page } = await fixture(t, { available });
@@ -534,7 +579,7 @@ test("1. The first action leads to a sealed offer with its price and a fallback"
     const first = page.locator("main a.button").first();
     await first.waitFor();
     assert.equal(await first.getAttribute("href"), dest);
-    if (available.length) assert.match(await first.textContent(), /Review sealed report.*1 test CKB/);
+    if (available.length) assert.match(await first.textContent(), /Review the sealed report.*1 test CKB/);
     if (available === challengeIds && process.env.PROOFDESK_UI_SHOTS) {
       await page.setViewportSize({ width: 1280, height: 900 });
       await shot(page, "sol7-landing-desktop");
@@ -585,6 +630,8 @@ test("3. Both altered copies preserve the same offer and original digest with 1,
       assert.equal(await page.locator(".doc-head").textContent(), original);
       assert.equal(await pay(page).count(), 0);
       assert.ok(await page.locator(".checks li.fail").filter({ hasText: failedCheck }).count());
+      assert.match(await page.locator(".alteration").textContent(), /demonstration.*copy/i);
+      assert.match(await page.locator(".verdict").textContent(), sameDigest ? /invoice does not match/i : /proof failed verification/i);
       await page.getByRole("button", { name: "Open the evidence" }).click();
       assert.equal(await page.getByText("Original receipt sha256", { exact: true }).locator("+ dd").textContent(), receiptHash);
       const copyHash = await page.getByText("Receipt sha256", { exact: true }).locator("+ dd").textContent();
@@ -674,7 +721,7 @@ test("6. Two distinct payments show reuse of one observed channel and actual fee
   await review(page);
   await pay(page).click({ force: true });
   receipt = page.getByRole("region", { name: "Fiber receipt" });
-  await receipt.getByText(/2 payments.*same channel/i).waitFor();
+  await receipt.getByText(/2 payments.*same buyer channel/i).waitFor();
   assert.notEqual(await receipt.getByText("Payment hash", { exact: true }).locator("+ dd").textContent(), firstHash);
   assert.match(await receipt.textContent(), /100 shannons/);
   assert.match(await receipt.textContent(), /256 ms/);

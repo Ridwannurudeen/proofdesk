@@ -58,7 +58,7 @@ export async function step(name, run, page, purchase = false) {
   } catch (error) {
     failed = true;
     if (page) {
-      const labels = ["Routing fee", "Settlement time", "Payment hash", "Buyer channel"];
+      const labels = ["Routing fee", "Node-reported payment duration", "Payment hash", "Buyer channel"];
       const rows = await page.getByRole("region", { name: "Fiber receipt", exact: true }).locator("dt").evaluateAll(
         (terms, wanted) => terms.filter((term) => wanted.includes(term.textContent))
           .map((term) => [term.textContent, term.nextElementSibling?.textContent]),
@@ -168,7 +168,7 @@ async function readJourney(page, origin, diagnostics, timeout, slowLine) {
   let stockHref;
   await step("Home shows a sealed offer and price on the first screen", async () => {
     await navigate(page, origin);
-    const offer = page.getByRole("link", { name: /^Review sealed report · [\d.]+ test CKB$/ });
+    const offer = page.getByRole("link", { name: /^Review the sealed report · [\d.]+ test CKB$/ });
     await offer.waitFor();
     const box = await offer.boundingBox();
     assert.ok(box && box.y >= 0 && box.y + box.height <= desktop.height, "offer is outside the first screen");
@@ -230,7 +230,7 @@ async function readJourney(page, origin, diagnostics, timeout, slowLine) {
     await page.setViewportSize(phone);
     await noOverflow(page);
     await page.locator(".crumbs").getByRole("link", { name: "Challenges", exact: true }).click();
-    await page.getByRole("link", { name: /^Review sealed report/ }).waitFor();
+    await page.getByRole("link", { name: /^Review the sealed report ·/ }).waitFor();
     await noOverflow(page);
   });
 
@@ -324,7 +324,7 @@ async function buyJourney(page, origin, config, handoffs) {
     for (const id of [chrono, molecule]) {
       assert.ok(challenges.some((c) => c.id === id && c.offers_open > 0), `no open ${id} offer`);
     }
-    await page.getByRole("link", { name: "Review the offer", exact: true }).and(page.locator(`[href="#/c/${chrono}"]`)).click();
+    await page.getByRole("link", { name: "Review the sealed report", exact: true }).and(page.locator(`[href="#/c/${chrono}"]`)).click();
   });
   let firstHash;
   let channel;
@@ -354,7 +354,7 @@ async function buyJourney(page, origin, config, handoffs) {
     assert.notEqual(secondHash, firstHash);
     assert.equal(await field(receipt, "Buyer channel"), channel);
     assert.equal(handoffs.length, 1, "a second pool channel was claimed");
-    await receipt.getByText("2 payments through the same channel", { exact: true }).waitFor();
+    await receipt.getByText("2 payments observed on the same buyer channel", { exact: true }).waitFor();
     const payments = receipt.getByRole("listitem");
     assert.equal(await payments.count(), 2);
     assert.match(await payments.filter({ hasText: chrono }).textContent(), new RegExp(firstHash));
