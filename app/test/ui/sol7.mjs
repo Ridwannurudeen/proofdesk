@@ -52,7 +52,7 @@ const seller = "03" + "33".repeat(32);
 const channel = "0x" + "44".repeat(32);
 const challengeIds = ["chrono-1705", "molecule-117"];
 
-async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds } = {}) {
+async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds, balanceDelay = 0 } = {}) {
   const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -90,6 +90,11 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
       async connectHub() {}
       async hubConnected() { return true; }
       async hubChannels() {
+        const settledBalance = localStorage.getItem("fixture.settled-balance");
+        if (settledBalance !== null && ++this.balanceReads > ${balanceDelay}) {
+          localStorage.setItem("fixture.balance", settledBalance);
+          localStorage.removeItem("fixture.settled-balance");
+        }
         return this.funded ? [{ channel_id: ${JSON.stringify(channel)}, state: { state_name: "ChannelReady" }, enabled: true, local_balance: localStorage.getItem("fixture.balance") ?? "1000000000" }] : [];
       }
       async status() { return { connected: true, channels: this.funded ? 1 : 0, spendable: 1_000_000_000n }; }
@@ -105,7 +110,10 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
         const { H, k } = invoices[invoice];
         const p = { status: "Success", payment_preimage: ${badOpening} ? "!" : k, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" };
         localStorage.setItem("fixture.payment." + H, JSON.stringify(p));
-        localStorage.setItem("fixture.balance", (BigInt(localStorage.getItem("fixture.balance") ?? "1000000000") - 100000100n).toString());
+        this.balanceReads = 0;
+        const balance = (BigInt(localStorage.getItem("fixture.balance") ?? "1000000000") - 100000100n).toString();
+        localStorage.setItem(${balanceDelay} === 0 ? "fixture.balance" : "fixture.settled-balance", balance);
+        performance.mark("fixture-payment-success");
         return ${immediate} ? { payment_hash: H, status: "Success" } : { payment_hash: H };
       }
       async getPayment(hash) {
@@ -316,6 +324,37 @@ test("6. Two distinct payments show reuse of one observed channel and actual fee
   await shot(page, "sol7-fiber-receipt-phone");
 });
 
+test("6. The Fiber receipt waits for a delayed buyer channel balance", async (t) => {
+  const { page, stats } = await fixture(t, { balanceDelay: 3 });
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  await pay(page).click();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  const buyerChannel = page.getByRole("region", { name: "Fiber receipt" }).getByText("Buyer channel", { exact: true }).locator("+ dd");
+  assert.equal(await buyerChannel.textContent(), channel);
+  assert.equal(stats.handoffs, 1);
+});
+
+test("6. A stale buyer channel balance times out and the Fiber receipt checks again on reload", async (t) => {
+  const { page, stats } = await fixture(t, { balanceDelay: Infinity });
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  await pay(page).click();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor({ timeout: 11500 });
+  const buyerChannel = page.getByRole("region", { name: "Fiber receipt" }).getByText("Buyer channel", { exact: true }).locator("+ dd");
+  assert.equal(await buyerChannel.textContent(), "Unavailable");
+  const elapsed = await page.evaluate(() => performance.now() - performance.getEntriesByName("fixture-payment-success")[0].startTime);
+  assert.ok(elapsed >= 9500 && elapsed <= 11500, `receipt opened after ${Math.round(elapsed)} ms`);
+  await page.evaluate(() => {
+    localStorage.setItem("fixture.balance", localStorage.getItem("fixture.settled-balance"));
+    localStorage.removeItem("fixture.settled-balance");
+  });
+  await page.reload();
+  await buyerChannel.filter({ hasText: channel }).waitFor();
+  assert.equal(await buyerChannel.textContent(), channel);
+  assert.equal(stats.handoffs, 1);
+});
+
 test("6. The static verifier accepts genuine public files and rejects altered or mismatched files", async (t) => {
   const { page } = await fixture(t);
   const requested = [];
@@ -441,7 +480,7 @@ async function openReportFixture(t, program) {
       async connectHub() {}
       async hubConnected() { return true; }
       async hubChannels() {
-        return this.funded ? [{ channel_id: ${JSON.stringify(channel)}, state: { state_name: "ChannelReady" }, enabled: true, local_balance: "1000000000" }] : [];
+        return this.funded ? [{ channel_id: ${JSON.stringify(channel)}, state: { state_name: "ChannelReady" }, enabled: true, local_balance: this.balance ?? "1000000000" }] : [];
       }
       async status() { return { connected: true, channels: this.funded ? 1 : 0, spendable: 1_000_000_000n }; }
       async waitUsable() { return this.status(); }
@@ -452,6 +491,7 @@ async function openReportFixture(t, program) {
       }
       async sendPayment() {
         if (!this.funded) throw new Error("no funded channel");
+        this.balance = (1000000000n - BigInt(${challenge.price_shannons}) - 100n).toString();
         localStorage.setItem("fixture.payment." + ${JSON.stringify(H)}, JSON.stringify({ status: "Success", payment_preimage: ${JSON.stringify(k)}, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" }));
         return { payment_hash: ${JSON.stringify(H)} };
       }

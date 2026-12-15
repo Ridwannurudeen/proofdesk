@@ -47,13 +47,22 @@ function isChainRead(request, appOrigin) {
   }
 }
 
-async function step(name, run) {
+async function step(name, run, page) {
   const start = performance.now();
   try {
     const detail = await run();
     console.log(`PASS ${name} (${Math.round(performance.now() - start)} ms)${detail ? ` ${detail}` : ""}`);
     return detail;
   } catch (error) {
+    if (page) {
+      const labels = ["Routing fee", "Settlement time", "Payment hash", "Buyer channel"];
+      const rows = await page.getByRole("region", { name: "Fiber receipt", exact: true }).locator("dt").evaluateAll(
+        (terms, wanted) => terms.filter((term) => wanted.includes(term.textContent))
+          .map((term) => [term.textContent, term.nextElementSibling?.textContent]),
+        labels,
+      ).catch(() => []);
+      for (const [label, value] of rows) console.log(`  ${label}: ${value}`);
+    }
     throw new Error(`${name} (${Math.round(performance.now() - start)} ms) ${error.message}`, { cause: error });
   }
 }
@@ -303,13 +312,13 @@ async function buyJourney(page, origin, config, handoffs) {
     assert.match(firstHash, /^[a-f\d]{64}$/i);
     assert.match(channel, /^(?:0x)?[a-f\d]{64}$/i);
     assert.equal(handoffs.length, 1, "the browser must claim exactly one pooled channel");
-  });
+  }, page);
   await step("Chrono replay fails on the old revision and passes on the fixed revision", async () => {
     await page.getByText("Failure reproduced", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Replay on the fixed revision", exact: true }).click();
     await page.getByText("Rule holds", { exact: true }).waitFor();
-  });
-  await step("Chrono input, Rust regression test and replay kit download bytes verify", () => verifyDownloads(page, origin, config));
+  }, page);
+  await step("Chrono input, Rust regression test and replay kit download bytes verify", () => verifyDownloads(page, origin, config), page);
   await step("Buy Molecule once and open its report using the same channel", async () => {
     const next = page.getByRole("link", { name: "Review another challenge", exact: true });
     assert.equal(await next.getAttribute("href"), `#/c/${molecule}`);
@@ -326,7 +335,7 @@ async function buyJourney(page, origin, config, handoffs) {
     assert.equal(await payments.count(), 2);
     assert.match(await payments.filter({ hasText: chrono }).textContent(), new RegExp(firstHash));
     assert.match(await payments.filter({ hasText: molecule }).textContent(), new RegExp(secondHash));
-  });
+  }, page);
 }
 
 async function visitorJourney(page, origin, handoffs) {
@@ -381,7 +390,7 @@ async function visitorJourney(page, origin, handoffs) {
     await page.getByText("Failure reproduced", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Replay on the fixed revision", exact: true }).click();
     await page.getByText("Rule holds", { exact: true }).waitFor();
-  });
+  }, page);
 }
 
 async function main() {

@@ -16,6 +16,8 @@ const store = window.localStorage;
 const FAST_POLL_MS = 250;
 const FAST_POLL_FOR_MS = 90000;
 const SLOW_POLL_MS = 3000;
+const CHANNEL_POLL_MS = 500;
+const CHANNEL_POLL_FOR_MS = 10000;
 let sessionReady;
 let nodeModule;
 
@@ -30,6 +32,7 @@ const state = {
   funding: null,
   verifierError: null,
   polling: new Set(),
+  receiptChannels: new Map(),
   view: 0,
 };
 
@@ -650,24 +653,58 @@ async function probe(paymentHash) {
 
 const rpcQuantity = (value) => typeof value === "string" && /^(?:0x[0-9a-f]+|[0-9]+)$/i.test(value) ? BigInt(value) : null;
 
+async function findBuyerChannel({ id, balance: before, amount }, fee, poll = false) {
+  const node = state.node;
+  const balance = rpcQuantity(before);
+  const price = rpcQuantity(amount);
+  if (!node || balance == null || price == null) return null;
+
+  const read = async () => {
+    const channels = await node.hubChannels().catch(() => []);
+    const used = channels.find((c) => c.channel_id === id);
+    const after = rpcQuantity(used?.local_balance);
+    return after != null && balance - after === price + fee ? used.channel_id : null;
+  };
+  if (!poll) return read();
+
+  // Payment Success can arrive before the channel's balance reflects the commitment.
+  const deadline = performance.now() + CHANNEL_POLL_FOR_MS;
+  let timer;
+  try {
+    return await Promise.race([
+      new Promise((resolve) => { timer = setTimeout(resolve, CHANNEL_POLL_FOR_MS, null); }),
+      (async () => {
+        while (performance.now() < deadline) {
+          const channel = await read();
+          const remaining = deadline - performance.now();
+          if (remaining <= 0) break;
+          if (channel) return channel;
+          await sleep(Math.min(CHANNEL_POLL_MS, remaining));
+        }
+        return null;
+      })(),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function settlementDetails(rec, payment) {
   const fee = rpcQuantity(payment.fee);
   const created = rpcQuantity(payment.created_at);
   const updated = rpcQuantity(payment.last_updated_at);
   const elapsed = created != null && updated != null && updated >= created ? updated - created : null;
-  let channel = null;
-  if (rec.buyer_channel) {
-    const channels = await state.node.hubChannels().catch(() => []);
-    const used = channels.find((c) => c.channel_id === rec.buyer_channel.id);
-    const balance = rpcQuantity(used?.local_balance);
-    if (balance != null && fee != null && BigInt(rec.buyer_channel.balance) - balance === BigInt(rec.buyer_channel.amount) + fee) {
-      channel = used.channel_id;
-    }
+  let channel = rec.fiber?.channel_id ?? null;
+  const expectedFee = fee ?? rpcQuantity(rec.fiber?.fee);
+  if (!channel && rec.buyer_channel && expectedFee != null) {
+    const check = findBuyerChannel(rec.buyer_channel, expectedFee, true);
+    state.receiptChannels.set(rec.offer_id, check);
+    channel = await check;
   }
   return {
     fee: fee?.toString() ?? rec.fiber?.fee ?? null,
     settle_ms: elapsed?.toString() ?? rec.fiber?.settle_ms ?? null,
-    channel_id: channel ?? rec.fiber?.channel_id ?? null,
+    channel_id: channel,
   };
 }
 
@@ -839,9 +876,9 @@ async function resumePurchases() {
 function fiberReceipt(ctx, rec, opened, hashMatched = opened) {
   if (rec.route !== "browser") return null;
   const { channel_id: channel, fee, settle_ms: ms } = rec.fiber ?? {};
-  const onChannel = channel ? purchases.all(store).filter((r) => r.fiber?.channel_id === channel && (r.state === "paid" || r.state === "settled")) : [];
+  const onChannel = channel ? purchases.all(store).filter((r) => (r.offer_id === rec.offer_id || r.fiber?.channel_id === channel) && (r.state === "paid" || r.state === "settled")) : [];
   const next = ["chrono-1705", "molecule-117"].find((id) => id !== ctx.challengeId && !purchases.blocking(store, id));
-  return el("section", { class: "checkpanel fiber-receipt", "aria-label": "Fiber receipt" },
+  const receipt = el("section", { class: "checkpanel fiber-receipt", "aria-label": "Fiber receipt" },
     el("h2", {}, "Fiber receipt"),
     kv([
       ["Bounty", `${shannonsToCkb(ctx.challenge.price_shannons)} test CKB`],
@@ -862,6 +899,18 @@ function fiberReceipt(ctx, rec, opened, hashMatched = opened) {
       : null,
     opened ? el("a", { class: "button", href: next ? `#/c/${encodeURIComponent(next)}` : "#/" }, "Review another challenge") : null,
   );
+  const storedFee = rpcQuantity(fee);
+  if (!channel && rec.buyer_channel && storedFee != null && state.node && !state.scratch) {
+    if (!state.receiptChannels.has(rec.offer_id)) {
+      state.receiptChannels.set(rec.offer_id, findBuyerChannel(rec.buyer_channel, storedFee));
+    }
+    state.receiptChannels.get(rec.offer_id).then((id) => {
+      if (id && receipt.isConnected) {
+        receipt.replaceWith(fiberReceipt(ctx, { ...rec, fiber: { ...rec.fiber, channel_id: id } }, opened, hashMatched));
+      }
+    });
+  }
+  return receipt;
 }
 
 function keepDownloads({ challengeId, challengeBytes, challengeSig, offerId, oldRev, fixedRev, inputBytes }) {
