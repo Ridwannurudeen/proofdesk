@@ -3,7 +3,7 @@
 import { Fiber, randomSecretKey } from "/vendor/fiber-js.js";
 import { parseDocument } from "/vendor-bundle/yaml.js";
 import { KEYS_ITEM } from "./state-transfer.js";
-import { hex, unhex, sleep, strip0x } from "./util.js";
+import { hex, unhex, sleep, strip0x, maxFeeShannons } from "./util.js";
 
 const DB_PREFIX = "/wasm";
 const ONE_CKB = "0x5f5e100";
@@ -24,8 +24,19 @@ export const isNotFound = (e) => /payment session not found/i.test(e?.message ??
 
 // Match diagnostic phrases only. RPC errors can also contain identifiers and request data.
 function dryRunError(error) {
-  return String(error?.message ?? error).match(/failed to build (?:a |the )?(?:payment )?route|no (?:available |valid )?(?:path|route)(?: found)?|route not found|insufficient (?:capacity|balance|liquidity)|channel not (?:found|ready)|node not found|(?:timed out|timeout)|disconnected/i)?.[0]
+  const message = String(error?.message ?? error);
+  return message.match(/does not support trampoline routing|requirednodefeaturemissing|trampoline(?: routing)? (?:is )?unsupported/i)?.[0]
+    ?? message.match(/failed to build (?:a |the )?(?:payment )?route|no (?:available |valid )?(?:path|route)(?: found)?|route not found|insufficient (?:capacity|balance|liquidity)|channel not (?:found|ready)|node not found|(?:timed out|timeout)|disconnected/i)?.[0]
     ?? "Fiber dry-run error (details omitted)";
+}
+
+function isNoRoute(error) {
+  const raw = String(error?.message ?? error).trim();
+  const rpcMessage = raw.match(/^ErrorObject \{ code: [^,]+, message: "([^"]*)", data: /)?.[1];
+  const message = (rpcMessage ?? raw).replace(/^send payment error:\s*/i, "");
+  if (/^failed to build route[.]?$/i.test(message)) return true;
+  const reason = message.replace(/^failed to build route,\s*(?:pathfind error:\s*)?/i, "");
+  return /^(?:no (?:available |valid )?(?:path|route)(?: found)?|route not found)[.]?$/i.test(reason);
 }
 
 // Payments go one at a time: Fiber answers concurrent payments with HTTP 429 (issue 1742).
@@ -44,6 +55,7 @@ export class BuyerNode {
     this.fiber = null;
     this.queue = new Queue();
     this.info = null;
+    this.paymentRoute = null;
   }
 
   // `keys` and `prefix` are given only for a throwaway node whose state is never kept.
@@ -99,25 +111,44 @@ export class BuyerNode {
     return { connected, channels: ready.length, spendable };
   }
 
-  // Dry-run keysend to the hub, and through the hub to the researcher when its key is
-  // known. A real route has to exist before the pay button is offered.
+  async dryRun(leg, target_pubkey, readiness, path) {
+    const observations = readiness && (readiness.dryRuns[leg] ??= {});
+    const at = performance.now();
+    const first = observations && !observations.first ? (observations.first = { at, path }) : null;
+    const params = { target_pubkey, amount: ONE_CKB, keysend: true, dry_run: true };
+    if (path === "trampoline") {
+      params.trampoline_hops = [this.cfg.hubPubkey];
+      params.max_fee_amount = "0x" + maxFeeShannons(ONE_CKB, this.cfg.hubFeePpm).toString(16);
+    }
+    try {
+      await this.fiber.sendPayment(params);
+      const completed = performance.now();
+      if (observations) observations.success ??= { at: completed, duration: completed - at, path };
+    } catch (e) {
+      if (first) first.error = dryRunError(e);
+      throw e;
+    } finally {
+      if (first) first.duration = performance.now() - at;
+    }
+  }
+
+  // The trampoline probe checks the browser's route to the hub. The hub finds
+  // its route to the researcher when a real payment arrives.
   async routeCheck(readiness) {
-    const targets = [["hub", this.cfg.hubPubkey]];
-    if (this.cfg.researcherPubkey) targets.push(["researcher", this.cfg.researcherPubkey]);
-    for (const [leg, target_pubkey] of targets) {
-      const observations = readiness && (readiness.dryRuns[leg] ??= {});
-      const at = performance.now();
-      const first = observations && !observations.first ? (observations.first = { at }) : null;
+    const { hubPubkey, researcherPubkey } = this.cfg;
+    await this.dryRun("hub", hubPubkey, readiness);
+    if (!researcherPubkey) return;
+    if (this.paymentRoute !== "full route" && strip0x(researcherPubkey) !== strip0x(hubPubkey)) {
       try {
-        await this.fiber.sendPayment({ target_pubkey, amount: ONE_CKB, keysend: true, dry_run: true });
-        if (observations) observations.success ??= { at, duration: performance.now() - at };
+        await this.dryRun("researcher", researcherPubkey, readiness, "trampoline");
+        this.paymentRoute = "trampoline";
+        return;
       } catch (e) {
-        if (first) first.error = dryRunError(e);
-        throw e;
-      } finally {
-        if (first) first.duration = performance.now() - at;
+        if (isNoRoute(e)) throw e;
+        this.paymentRoute = "full route";
       }
     }
+    await this.dryRun("researcher", researcherPubkey, readiness, "full route");
   }
 
   async waitUsable(timeoutMs = 120000, readiness) {
@@ -146,9 +177,10 @@ export class BuyerNode {
 
   // One call only. The caller stores its purchase intent first and never calls this twice
   // for one offer. `maxFee` (shannons) replaces Fiber's 0.5% default when the hub charges more.
-  sendPayment(invoice, maxFee) {
+  sendPayment(invoice, maxFee, path = "full route") {
     const params = { invoice };
     if (maxFee != null) params.max_fee_amount = "0x" + BigInt(maxFee).toString(16);
+    if (path === "trampoline") params.trampoline_hops = [this.cfg.hubPubkey];
     return this.queue.run(() => this.fiber.sendPayment(params));
   }
 

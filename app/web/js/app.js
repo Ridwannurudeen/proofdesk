@@ -943,9 +943,12 @@ async function pay(ctx, token = state.view) {
   history.replaceState(null, "", offerHref(ctx.challengeId, ctx.offer.offer_id));
   ctx.repaint();
   let sent;
+  const path = state.node.paymentRoute === "trampoline" && ctx.fields.payee === strip0x(state.cfg.researcherPubkey)
+    ? "trampoline" : "full route";
+  ctx.timings.paymentRoute = path;
   mark("sendingPayment", ctx.timings);
   try {
-    const result = await state.node.sendPayment(ctx.invoice, maxFeeFor(price));
+    const result = await state.node.sendPayment(ctx.invoice, maxFeeFor(price), path);
     if (strip0x(result.payment_hash) !== ctx.fields.paymentHash) throw new Error("the node returned a different payment hash");
     mark("paymentSent", ctx.timings);
     sent = result;

@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
+import { payEnabled, step } from "../e2e/hosted-journey.mjs";
 import { encodeInputBytes } from "../../web/js/kit.js";
 import { regressionTest } from "../../web/js/regression.js";
 import { findChrome } from "../../tools/lib.mjs";
@@ -51,8 +52,9 @@ const hub = "02" + "22".repeat(32);
 const seller = "03" + "33".repeat(32);
 const channel = "0x" + "44".repeat(32);
 const challengeIds = ["chrono-1705", "molecule-117"];
+const fullRouteDelayMs = 10000;
 
-async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds, balanceDelay = 0, pendingPolls = 0, failed = false, holdReadiness = false, loseFirstHandoff = false } = {}) {
+async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds, balanceDelay = 0, pendingPolls = 0, failed = false, holdReadiness = false, loseFirstHandoff = false, routing = null } = {}) {
   const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -76,7 +78,7 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
       invoices[invoice] = { H, k };
     }
   }
-  await context.route("**/js/node.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
+  const nodeStub = `
     const invoices = ${JSON.stringify(invoices)};
     const key = "proofdesk.keys";
     export const hasNodeState = () => localStorage.getItem(key) !== null;
@@ -133,7 +135,46 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
         return JSON.parse(payment);
       }
     }
-  ` }));
+  `;
+  if (routing) {
+    await context.route("**/vendor-bundle/yaml.js", (route) => route.fulfill({
+      contentType: "text/javascript",
+      body: "export const parseDocument = () => ({ setIn() {}, toString() { return ''; } });",
+    }));
+    await context.route("**/vendor/fiber-js.js", (route) => route.fulfill({ contentType: "text/javascript", body: nodeStub + `
+      const hub = ${JSON.stringify(hub)};
+      const seller = ${JSON.stringify(seller)};
+      const routing = ${JSON.stringify(routing)};
+      window.fixturePayments = [];
+      export const randomSecretKey = () => new Uint8Array(32);
+      export class Fiber extends BuyerNode {
+        getDefaultConfig() { return ""; }
+        async start(_config, _fiberKey, _ckbKey, _chainSpec, _logLevel, prefix) {
+          this.funded = prefix === "/wasm";
+        }
+        async nodeInfo() { return { pubkey: ${JSON.stringify(signer)} }; }
+        async listPeers() { return { peers: [{ pubkey: hub }] }; }
+        async listChannels() { return { channels: await this.hubChannels() }; }
+        async parseInvoice({ invoice }) { return super.parseInvoice(invoice); }
+        async getPayment({ payment_hash }) { return super.getPayment(payment_hash); }
+        async sendPayment(params) {
+          window.fixturePayments.push(params);
+          if (!params.dry_run) return super.sendPayment(params.invoice);
+          if (params.target_pubkey !== seller) return;
+          window.fixtureFullRouteAt ??= performance.now() + ${fullRouteDelayMs};
+          if (params.trampoline_hops) {
+            if (routing === "unsupported") {
+              throw new Error("Failed to build route; trampoline hop does not support trampoline routing; request body must be omitted");
+            }
+          } else if (routing === "unsupported" ? localStorage.getItem("fixture.full-route") !== "ready" : performance.now() < window.fixtureFullRouteAt) {
+            throw new Error("Failed to build route");
+          }
+        }
+      }
+    ` }));
+  } else {
+    await context.route("**/js/node.js", (route) => route.fulfill({ contentType: "text/javascript", body: nodeStub }));
+  }
   await context.route("**/fixture-wasm.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
     const receipts = ${JSON.stringify(Object.values(offers).map((offer) => Buffer.from(offer.receipt_b64, "base64").toString()))};
     export const verify_challenge_signature = () => true;
@@ -149,7 +190,7 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
     const url = new URL(route.request().url());
     const [, , a, b, c] = url.pathname.split("/");
     const json = (data, status = 200) => route.fulfill({ status, json: data });
-    if (a === "config") return json({ wasmEntry: "/fixture-wasm.js", hubPubkey: hub, recordedRun: true });
+    if (a === "config") return json({ wasmEntry: "/fixture-wasm.js", hubPubkey: hub, researcherPubkey: routing ? seller : null, recordedRun: true });
     if (a === "demo-maintainer-key") return json({ pubkey: signer });
     if (a === "health") return json({ can_carry: true });
     if (a === "handoff") {
@@ -158,7 +199,8 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
       if (!body.claim_id || !claims.has(body.claim_id)) stats.handoffs++;
       if (body.claim_id) claims.add(body.claim_id);
       if (loseFirstHandoff && stats.handoffRequests.length === 1) return route.abort("aborted");
-      return empty ? json({ error: "no pre-opened channel is free right now" }, 503) : json({ id: "fixture", dump: { keys: "fixture-keys", dbs: [] } });
+      const keys = routing ? JSON.stringify({ fiber: "00", ckb: "00" }) : "fixture-keys";
+      return empty ? json({ error: "no pre-opened channel is free right now" }, 503) : json({ id: "fixture", dump: { keys, dbs: [] } });
     }
     if (a === "challenges") {
       if (!b) return json(Object.values(catalogue));
@@ -206,7 +248,7 @@ test("18. Readiness records peer and channel transitions and first route failure
       sendPayment: async (params) => {
         sends.push(params);
         if (params.target_pubkey === seller && researcherAttempts++ === 0) {
-          throw new Error("Failed to build route; request body must be omitted");
+          throw new Error('ErrorObject { code: ServerError(-32000), message: "Send payment error: Failed to build route, PathFind error: no path found", data: None }');
         }
       },
     };
@@ -227,6 +269,85 @@ test("18. Readiness records peer and channel transitions and first route failure
   assert.doesNotMatch(JSON.stringify(readiness), /request body/);
   assert.ok(readiness.dryRuns.researcher.first.at < readiness.dryRuns.researcher.success.at);
   assert.ok(result.sends.every(({ dry_run, keysend, amount }) => dry_run === true && keysend === true && amount === "0x5f5e100"));
+  const researcher = result.sends.filter(({ target_pubkey }) => target_pubkey === seller);
+  assert.equal(researcher.length, 2);
+  assert.ok(researcher.every(({ trampoline_hops }) => trampoline_hops?.[0] === hub));
+});
+
+for (const routing of ["trampoline", "unsupported"]) {
+  test(`19. ${routing === "trampoline" ? "Trampoline enables Pay before full-route gossip" : "Unsupported trampoline waits for the full route"} and the browser pays once`, async (t) => {
+    const { page, stats } = await fixture(t, { routing });
+    await page.goto(origin + "/#/c/chrono-1705");
+    await review(page);
+    await page.locator("main h1").hover();
+    await page.mouse.wheel(0, 100);
+    await page.waitForFunction((seller) => window.fixturePayments.some((params) =>
+      params.dry_run && params.target_pubkey === seller && params.trampoline_hops), seller);
+    if (routing === "unsupported") {
+      await page.waitForFunction((seller) => window.fixturePayments.some((params) =>
+        params.dry_run && params.target_pubkey === seller && !params.trampoline_hops), seller);
+      assert.equal(await pay(page).isDisabled(), true);
+      await page.evaluate(() => localStorage.setItem("fixture.full-route", "ready"));
+    }
+    const table = t.mock.method(console, "table", () => {});
+    await step("Fixture purchase", async () => {
+      const action = await payEnabled(page, 4000);
+      const probes = await page.evaluate(() => window.fixturePayments);
+      assert.ok(probes.every(({ dry_run }) => dry_run));
+      const researcher = probes.filter(({ target_pubkey }) => target_pubkey === seller);
+      assert.deepEqual(researcher[0].trampoline_hops, [hub]);
+      assert.equal(researcher[0].max_fee_amount, "0x7a120");
+      if (routing === "trampoline") {
+        assert.equal(researcher.length, 1);
+        assert.ok(await page.evaluate(() => performance.now() < window.fixtureFullRouteAt));
+      } else {
+        assert.equal(researcher.filter(({ trampoline_hops }) => trampoline_hops).length, 1);
+      }
+      await action.click();
+      await page.getByRole("heading", { name: "Report opened" }).waitFor();
+    }, page, true);
+    assert.equal(stats.handoffs, 1);
+    const { sends, timings } = await page.evaluate(() => ({
+      sends: window.fixturePayments.filter(({ dry_run }) => !dry_run),
+      timings: window.__pdTimings,
+    }));
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].invoice, "fixture-invoice-chrono-1705-0");
+    assert.deepEqual(sends[0].trampoline_hops, routing === "trampoline" ? [hub] : undefined);
+    const path = routing === "trampoline" ? "trampoline" : "full route";
+    assert.equal(timings.paymentRoute, path);
+    const { success } = timings.channelReadiness.dryRuns.researcher;
+    assert.ok(success.at < timings.payPressed);
+    assert.equal(success.path, path);
+    assert.equal(table.mock.callCount(), 1);
+    const [rows] = table.mock.calls[0].arguments;
+    assert.equal(rows.find(({ stage }) => stage === "sendingPayment").path, path);
+    const firstSuccess = rows.find(({ stage }) => stage === "researcher dry-run success");
+    assert.equal(firstSuccess.path, path);
+    assert.equal(firstSuccess["ms from navigation"], Math.round(success.at));
+    if (routing === "unsupported") {
+      const firstAttempt = rows.find(({ stage }) => stage === "researcher dry-run first");
+      assert.equal(firstAttempt.path, "trampoline");
+      assert.equal(firstAttempt.error, "does not support trampoline routing");
+      assert.doesNotMatch(JSON.stringify(rows), /request body/);
+    }
+  });
+}
+
+test("19. Hosted Pay wait prints preparation timing when its budget expires", async (t) => {
+  const { page } = await fixture(t, { holdReadiness: true });
+  await page.goto(origin + "/#/c/chrono-1705");
+  await review(page);
+  await page.locator("main h1").hover();
+  await page.mouse.wheel(0, 100);
+  await page.waitForFunction(() => window.__pdTimings.fundedNodeStarted != null);
+  const table = t.mock.method(console, "table", () => {});
+  await assert.rejects(step("Fixture purchase", () => payEnabled(page, 100), page, true),
+    /Timeout 100ms exceeded.*Getting your payment channel ready/s);
+  assert.equal(table.mock.callCount(), 1);
+  const [rows] = table.mock.calls[0].arguments;
+  assert.ok(rows.some(({ stage }) => stage === "fundedNodeStarted"));
+  assert.ok(rows.every((row) => row["ms from Pay"] === ""));
 });
 
 test("18. Reading prepares a channel and an early Pay waits for readiness before sending once", async (t) => {

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 import { findChrome } from "../../tools/lib.mjs";
 import { buildKit } from "../../web/js/kit.js";
@@ -47,14 +47,16 @@ function isChainRead(request, appOrigin) {
   }
 }
 
-async function step(name, run, page, purchase = false) {
+export async function step(name, run, page, purchase = false) {
   const previousPay = purchase ? await page.evaluate(() => window.__pdTimings?.payPressed) : undefined;
   const start = performance.now();
+  let failed = false;
   try {
     const detail = await run();
     console.log(`PASS ${name} (${Math.round(performance.now() - start)} ms)${detail ? ` ${detail}` : ""}`);
     return detail;
   } catch (error) {
+    failed = true;
     if (page) {
       const labels = ["Routing fee", "Settlement time", "Payment hash", "Buyer channel"];
       const rows = await page.getByRole("region", { name: "Fiber receipt", exact: true }).locator("dt").evaluateAll(
@@ -67,10 +69,10 @@ async function step(name, run, page, purchase = false) {
     throw new Error(`${name} (${Math.round(performance.now() - start)} ms) ${error.message}`, { cause: error });
   } finally {
     if (purchase) {
-      const timing = await page.evaluate(() => window.__pdTimings).catch(() => null);
-      if (timing && ((timing.payPressed != null && timing.payPressed !== previousPay) || timing.channelReadiness)) {
+      const timing = await page.evaluate(() => window.__pdTimings).catch(() => null) ?? {};
+      if (failed || (timing.payPressed != null && timing.payPressed !== previousPay) || timing.channelReadiness) {
         const stages = Object.entries(timing).filter(([, ms]) => Number.isFinite(ms))
-          .map(([stage, at]) => ({ stage, at }));
+          .map(([stage, at]) => ({ stage, at, path: stage === "sendingPayment" ? timing.paymentRoute : undefined }));
         const readiness = timing.channelReadiness;
         if (readiness) {
           if (Number.isFinite(readiness.peerConnected)) stages.push({ stage: "peer listed connected", at: readiness.peerConnected });
@@ -85,10 +87,10 @@ async function step(name, run, page, purchase = false) {
           }
         }
         console.table(stages.filter(({ at }) => Number.isFinite(at)).sort((a, b) => a.at - b.at)
-          .map(({ stage, at, duration, error }) => ({
+          .map(({ stage, at, duration, error, path }) => ({
             stage, "ms from navigation": Math.round(at),
             "ms from Pay": Number.isFinite(timing.payPressed) ? Math.round(at - timing.payPressed) : "",
-            "duration ms": Number.isFinite(duration) ? Math.round(duration) : "", error: error ?? "",
+            "duration ms": Number.isFinite(duration) ? Math.round(duration) : "", path: path ?? "", error: error ?? "",
           })));
       } else {
         console.log("  No purchase timing marks for this step");
@@ -130,16 +132,19 @@ async function buyerChecks(page, minimum = 14) {
   return `${count} checks passed`;
 }
 
-async function payEnabled(page) {
-  const button = page.getByRole("button", { name: payName });
+export async function payEnabled(page, timeout = Number(process.env.HOSTED_TIMEOUT_MS ?? 120000)) {
   try {
-    // Trial waits for actionability without dispatching a click.
-    await button.click({ trial: true });
+    await page.waitForFunction(() => {
+      const button = document.querySelector('main .pay button[aria-describedby="payment-progress"]');
+      const status = document.getElementById("payment-progress")?.textContent ?? "";
+      return button && !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
+        !/getting your payment channel ready|waiting for your payment channel to be ready/i.test(status);
+    }, undefined, { timeout });
   } catch (error) {
     const status = (await page.locator("main .pay [role=status]").allTextContents()).join(" | ");
-    throw new Error(status || error.message, { cause: error });
+    throw new Error(status ? `${error.message} (${status})` : error.message, { cause: error });
   }
-  return button;
+  return page.getByRole("button", { name: payName });
 }
 
 const field = (section, label) => section.getByText(label, { exact: true }).locator("+ dd").textContent();
@@ -254,17 +259,7 @@ async function readJourney(page, origin, diagnostics, timeout, slowLine) {
 }
 
 async function buyReport(page) {
-  await page.waitForFunction(() => window.proofdesk.state.funding || window.proofdesk.state.usable);
-  const pay = page.getByRole("button", { name: payName });
-  if (await pay.getAttribute("aria-disabled") === "true") {
-    await pay.scrollIntoViewIfNeeded();
-    const box = await pay.boundingBox();
-    assert.ok(box, "queued Pay button has no bounds");
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await page.waitForFunction(() => window.__pdTimings?.payPressed != null);
-  } else {
-    await (await payEnabled(page)).click();
-  }
+  await (await payEnabled(page)).click();
   await page.getByRole("heading", { name: "Report opened", exact: true }).waitFor({ timeout: 240000 });
   const receipt = page.getByRole("region", { name: "Fiber receipt", exact: true });
   assert.match(await field(receipt, "Payment"), /^Settled according to this browser's Fiber node$/);
@@ -488,7 +483,9 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.log(`FAIL ${error.message.replace(/\s*\r?\n\s*/g, " | ")}`);
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.log(`FAIL ${error.message.replace(/\s*\r?\n\s*/g, " | ")}`);
+    process.exitCode = 1;
+  });
+}
