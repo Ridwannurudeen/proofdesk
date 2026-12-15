@@ -1,13 +1,14 @@
 [Unit]
 Description=Proofdesk testnet web app
-After=network-online.target
-Wants=network-online.target
+After=network-online.target proofdesk-fiber-hub.service proofdesk-fiber-researcher.service
+Wants=network-online.target proofdesk-fiber-hub.service proofdesk-fiber-researcher.service
 
 [Service]
 Type=simple
 User=proofdesk
 Group=proofdesk
 WorkingDirectory=/opt/proofdesk
+Environment=PROOFDESK_RESEARCHER_RPC=http://127.0.0.1:18227
 EnvironmentFile=/etc/proofdesk/server.conf
 UnsetEnvironment=PROOFDESK_OPERATOR_KEY_FILE
 ExecStart=/usr/bin/node /opt/proofdesk/app/server/index.mjs

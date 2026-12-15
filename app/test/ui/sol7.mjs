@@ -8,6 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
+import { encodeInputBytes } from "../../web/js/kit.js";
+import { regressionTest } from "../../web/js/regression.js";
 import { findChrome } from "../../tools/lib.mjs";
 
 const root = path.resolve(import.meta.dirname, "../../..");
@@ -390,126 +392,132 @@ function realUnzip(zipPath, outDir) {
   throw new Error("no unzip or python available to verify zip");
 }
 
+async function openReportFixture(t, program) {
+  const challengeBytes = await readFile(path.join(root, "challenges", `${program}.json`));
+  const challenge = JSON.parse(challengeBytes.toString("utf8"));
+  const signature = (await readFile(path.join(root, "challenges", `${program}.sig`), "utf8")).trim();
+  const fix = JSON.parse(await readFile(path.join(root, "challenges", `${program}.fix.json`), "utf8"));
+  const badInputText = await readFile(path.join(root, "prover", "inputs", `${program}.bad.json`), "utf8");
+
+  const k = randomBytes(32).toString("hex");
+  const H = digest(Buffer.from(k, "hex"));
+  const offerId = `${program}-kit-0`;
+  const invoice = `fixture-invoice-${offerId}`;
+  const journal = {
+    H,
+    E: "02" + "12".repeat(32),
+    M: challenge.maintainer_pubkey,
+    challenge_sha256: digest(challengeBytes),
+    payee: seller,
+    tag: "ab".repeat(32),
+    C: "01",
+  };
+  const offer = {
+    offer_id: offerId,
+    invoice,
+    receipt_b64: Buffer.from(JSON.stringify(journal)).toString("base64"),
+    meta: { challenge_id: program, payee: seller },
+  };
+
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  const pageErrors = [];
+  page.on("pageerror", (e) => pageErrors.push(String(e.message)));
+
+  await context.route("**/js/node.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
+    const invoices = ${JSON.stringify({ [invoice]: { H, k } })};
+    const key = "proofdesk.keys";
+    export const hasNodeState = () => localStorage.getItem(key) !== null;
+    export const isNotFound = (e) => e.message === "payment session not found";
+    export class BuyerNode {
+      async start({ keys } = {}) {
+        this.funded = !keys;
+        this.info = { pubkey: ${JSON.stringify(challenge.maintainer_pubkey)} };
+        this.fiber = { newInvoice: async () => ({ invoice_address: "different" }) };
+      }
+      async stop() {}
+      async connectHub() {}
+      async hubConnected() { return true; }
+      async hubChannels() {
+        return this.funded ? [{ channel_id: ${JSON.stringify(channel)}, state: { state_name: "ChannelReady" }, enabled: true, local_balance: "1000000000" }] : [];
+      }
+      async status() { return { connected: true, channels: this.funded ? 1 : 0, spendable: 1_000_000_000n }; }
+      async waitUsable() { return this.status(); }
+      async parseInvoice() {
+        return { currency: "Fibt", amount: ${challenge.price_shannons}, data: { payment_hash: ${JSON.stringify(H)}, timestamp: Date.now(), attrs: [
+          { payee_public_key: ${JSON.stringify(seller)} }, { hash_algorithm: "sha256" }, { expiry_time: 3600 },
+        ] } };
+      }
+      async sendPayment() {
+        if (!this.funded) throw new Error("no funded channel");
+        localStorage.setItem("fixture.payment." + ${JSON.stringify(H)}, JSON.stringify({ status: "Success", payment_preimage: ${JSON.stringify(k)}, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" }));
+        return { payment_hash: ${JSON.stringify(H)} };
+      }
+      async getPayment(hash) {
+        const payment = localStorage.getItem("fixture.payment." + hash.replace(/^0x/, ""));
+        if (!payment) throw new Error("payment session not found");
+        return JSON.parse(payment);
+      }
+    }
+  ` }));
+
+  await context.route("**/wasm/proofdesk_verify_wasm.js*", (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().resourceType() !== "script" || url.searchParams.get("raw") === "1") {
+      return route.fallback();
+    }
+    return route.fulfill({
+      contentType: "text/javascript",
+      body: `
+        import init, * as real from "/wasm/proofdesk_verify_wasm.js?raw=1";
+        export * from "/wasm/proofdesk_verify_wasm.js?raw=1";
+        export default function (...args) { return init(...args); }
+        const expected = ${JSON.stringify(JSON.stringify(journal))};
+        export function verify_receipt(bytes) {
+          const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+          if (json !== expected) throw new Error("invalid fixture receipt");
+          return json;
+        }
+        export function open_report() {
+          return real.encode_input(${JSON.stringify(program)}, ${JSON.stringify(badInputText)});
+        }
+      `,
+    });
+  });
+
+  await context.route("**/api/**", (route) => {
+    const url = new URL(route.request().url());
+    const [, , a, b, c] = url.pathname.split("/");
+    const json = (data, status = 200) => route.fulfill({ status, json: data });
+    if (a === "config") return json({ wasmEntry: "/wasm/proofdesk_verify_wasm.js", hubPubkey: hub, recordedRun: false });
+    if (a === "demo-maintainer-key") return json({ pubkey: challenge.maintainer_pubkey });
+    if (a === "health") return json({ can_carry: true });
+    if (a === "handoff") return json({ id: "fixture", dump: { keys: "fixture-keys", dbs: [] } });
+    if (a === "challenges" && b === program) {
+      if (c === "file") return route.fulfill({ status: 200, contentType: "application/json", body: challengeBytes });
+      if (c === "signature") return route.fulfill({ status: 200, contentType: "text/plain", body: signature + "\n" });
+    }
+    if (a === "offers") {
+      if (b === "next") return json({ offer, decoy_invoice: "different" });
+      if (b === offerId && c === "settled") return json({ fix });
+      if (b === offerId) return json(offer);
+    }
+    return json({ error: "unconfigured fixture" }, 404);
+  });
+
+  await page.goto(`${origin}/#/c/${program}`);
+  await review(page);
+  await pay(page).click();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+
+  return { context, page, pageErrors, challengeBytes, signature, badInputText, offerId };
+}
+
 test("7. Replay kit appears after a report opens and passes real unzip and node replay.mjs", async (t) => {
   for (const program of challengeIds) {
-    const challengeBytes = await readFile(path.join(root, "challenges", `${program}.json`));
-    const challenge = JSON.parse(challengeBytes.toString("utf8"));
-    const signature = (await readFile(path.join(root, "challenges", `${program}.sig`), "utf8")).trim();
-    const fix = JSON.parse(await readFile(path.join(root, "challenges", `${program}.fix.json`), "utf8"));
-    const badInputText = await readFile(path.join(root, "prover", "inputs", `${program}.bad.json`), "utf8");
-
-    const k = randomBytes(32).toString("hex");
-    const H = digest(Buffer.from(k, "hex"));
-    const offerId = `${program}-kit-0`;
-    const invoice = `fixture-invoice-${offerId}`;
-    const journal = {
-      H,
-      E: "02" + "12".repeat(32),
-      M: challenge.maintainer_pubkey,
-      challenge_sha256: digest(challengeBytes),
-      payee: seller,
-      tag: "ab".repeat(32),
-      C: "01",
-    };
-    const offer = {
-      offer_id: offerId,
-      invoice,
-      receipt_b64: Buffer.from(JSON.stringify(journal)).toString("base64"),
-      meta: { challenge_id: program, payee: seller },
-    };
-
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    t.after(() => context.close());
-    const page = await context.newPage();
-    page.setDefaultTimeout(6000);
-    const pageErrors = [];
-    page.on("pageerror", (e) => pageErrors.push(String(e.message)));
-
-    await context.route("**/js/node.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
-      const invoices = ${JSON.stringify({ [invoice]: { H, k } })};
-      const key = "proofdesk.keys";
-      export const hasNodeState = () => localStorage.getItem(key) !== null;
-      export const isNotFound = (e) => e.message === "payment session not found";
-      export class BuyerNode {
-        async start({ keys } = {}) {
-          this.funded = !keys;
-          this.info = { pubkey: ${JSON.stringify(challenge.maintainer_pubkey)} };
-          this.fiber = { newInvoice: async () => ({ invoice_address: "different" }) };
-        }
-        async stop() {}
-        async connectHub() {}
-        async hubConnected() { return true; }
-        async hubChannels() {
-          return this.funded ? [{ channel_id: ${JSON.stringify(channel)}, state: { state_name: "ChannelReady" }, enabled: true, local_balance: "1000000000" }] : [];
-        }
-        async status() { return { connected: true, channels: this.funded ? 1 : 0, spendable: 1_000_000_000n }; }
-        async waitUsable() { return this.status(); }
-        async parseInvoice() {
-          return { currency: "Fibt", amount: ${challenge.price_shannons}, data: { payment_hash: ${JSON.stringify(H)}, timestamp: Date.now(), attrs: [
-            { payee_public_key: ${JSON.stringify(seller)} }, { hash_algorithm: "sha256" }, { expiry_time: 3600 },
-          ] } };
-        }
-        async sendPayment() {
-          if (!this.funded) throw new Error("no funded channel");
-          localStorage.setItem("fixture.payment." + ${JSON.stringify(H)}, JSON.stringify({ status: "Success", payment_preimage: ${JSON.stringify(k)}, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" }));
-          return { payment_hash: ${JSON.stringify(H)} };
-        }
-        async getPayment(hash) {
-          const payment = localStorage.getItem("fixture.payment." + hash.replace(/^0x/, ""));
-          if (!payment) throw new Error("payment session not found");
-          return JSON.parse(payment);
-        }
-      }
-    ` }));
-
-    await context.route("**/wasm/proofdesk_verify_wasm.js*", (route) => {
-      const url = new URL(route.request().url());
-      if (route.request().resourceType() !== "script" || url.searchParams.get("raw") === "1") {
-        return route.fallback();
-      }
-      return route.fulfill({
-        contentType: "text/javascript",
-        body: `
-          import init, * as real from "/wasm/proofdesk_verify_wasm.js?raw=1";
-          export * from "/wasm/proofdesk_verify_wasm.js?raw=1";
-          export default function (...args) { return init(...args); }
-          const expected = ${JSON.stringify(JSON.stringify(journal))};
-          export function verify_receipt(bytes) {
-            const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-            if (json !== expected) throw new Error("invalid fixture receipt");
-            return json;
-          }
-          export function open_report() {
-            return real.encode_input(${JSON.stringify(program)}, ${JSON.stringify(badInputText)});
-          }
-        `,
-      });
-    });
-
-    await context.route("**/api/**", (route) => {
-      const url = new URL(route.request().url());
-      const [, , a, b, c] = url.pathname.split("/");
-      const json = (data, status = 200) => route.fulfill({ status, json: data });
-      if (a === "config") return json({ wasmEntry: "/wasm/proofdesk_verify_wasm.js", hubPubkey: hub, recordedRun: false });
-      if (a === "demo-maintainer-key") return json({ pubkey: challenge.maintainer_pubkey });
-      if (a === "health") return json({ can_carry: true });
-      if (a === "handoff") return json({ id: "fixture", dump: { keys: "fixture-keys", dbs: [] } });
-      if (a === "challenges" && b === program) {
-        if (c === "file") return route.fulfill({ status: 200, contentType: "application/json", body: challengeBytes });
-        if (c === "signature") return route.fulfill({ status: 200, contentType: "text/plain", body: signature + "\n" });
-      }
-      if (a === "offers") {
-        if (b === "next") return json({ offer, decoy_invoice: "different" });
-        if (b === offerId && c === "settled") return json({ fix });
-        if (b === offerId) return json(offer);
-      }
-      return json({ error: "unconfigured fixture" }, 404);
-    });
-
-    await page.goto(`${origin}/#/c/${program}`);
-    await review(page);
-    await pay(page).click();
-    await page.getByRole("heading", { name: "Report opened" }).waitFor();
+    const { context, page, pageErrors, challengeBytes, signature, offerId } = await openReportFixture(t, program);
 
     await page.getByText("Replay kit: runs offline with Node; uses Proofdesk's copy of the rule, not the upstream project's own test.").waitFor();
     const kitButton = page.getByRole("button", { name: "Download offline replay kit" });
@@ -537,6 +545,27 @@ test("7. Replay kit appears after a report opens and passes real unzip and node 
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+    assert.deepEqual(pageErrors, []);
+    await context.close();
+  }
+});
+
+test("8. Rust regression test download appears after a report opens and contains the generated Rust file", async (t) => {
+  for (const program of challengeIds) {
+    const { context, page, pageErrors, badInputText } = await openReportFixture(t, program);
+
+    await page.getByText("Rust regression test: a Cargo test for the upstream crate (fails on the old revision, passes on the fixed one).").waitFor();
+    const rustButton = page.getByRole("button", { name: "Download Rust regression test" });
+    assert.equal(await rustButton.isVisible(), true);
+
+    const [dl] = await Promise.all([page.waitForEvent("download"), rustButton.click()]);
+    const expected = regressionTest(program, encodeInputBytes(program, JSON.parse(badInputText)));
+    assert.equal(dl.suggestedFilename(), expected.filename);
+
+    const downloaded = await readFile(await dl.path(), "utf8");
+    assert.equal(downloaded, expected.source);
+    assert.equal(downloaded.includes("pdcore"), false);
+
     assert.deepEqual(pageErrors, []);
     await context.close();
   }

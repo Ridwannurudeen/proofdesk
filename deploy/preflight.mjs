@@ -2,14 +2,13 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { wsOriginOf } from "../app/server/config.mjs";
+import { COMPRESSED_PUBKEY, DEFAULT_RESEARCHER_RPC, wsOriginOf } from "../app/server/config.mjs";
 import { Hub } from "../app/server/hub.mjs";
 
 const env = process.env;
 const repo = fs.realpathSync(fileURLToPath(new URL("../", import.meta.url)));
 const errors = [];
 const problem = (name, reason) => errors.push(`${name}: ${reason}`);
-const pubkey = /^0[23][0-9a-f]{64}$/i;
 const loopback = ["127.0.0.1", "[::1]"];
 
 function inRepo(dir) {
@@ -39,8 +38,10 @@ if (env.PROOFDESK_TRUST_PROXY !== "1") problem("PROOFDESK_TRUST_PROXY", "set to 
 if (env.PROOFDESK_WORKER_TOKEN != null && env.PROOFDESK_WORKER_TOKEN.length > 0 && env.PROOFDESK_WORKER_TOKEN.length < 24) {
   problem("PROOFDESK_WORKER_TOKEN", "must have at least 24 characters when enabled");
 }
-if (env.PROOFDESK_RESEARCHER_PUBKEY && !pubkey.test(env.PROOFDESK_RESEARCHER_PUBKEY)) {
-  problem("PROOFDESK_RESEARCHER_PUBKEY", "expected a compressed public key without 0x");
+const expectedResearcherKey = env.PROOFDESK_RESEARCHER_PUBKEY ?? "";
+const hasResearcherKey = COMPRESSED_PUBKEY.test(expectedResearcherKey);
+if (!hasResearcherKey) {
+  problem("PROOFDESK_RESEARCHER_PUBKEY", expectedResearcherKey.trim() ? "expected a compressed public key without 0x" : "required");
 }
 for (const name of [
   "PROOFDESK_PORT", "PROOFDESK_HANDOFFS_PER_IP_HOUR", "PROOFDESK_VISITOR_MAX",
@@ -68,21 +69,24 @@ if (multiaddr?.trim()) {
 }
 
 let hubRpc;
+let researcherRpc;
 for (const [name, fallback] of [
   ["PROOFDESK_HUB_RPC", "http://127.0.0.1:8237"],
+  ["PROOFDESK_RESEARCHER_RPC", DEFAULT_RESEARCHER_RPC],
   ["PROOFDESK_CKB_RPC", "https://testnet.ckbapp.dev/"],
 ]) {
   try {
     const url = new URL(env[name] ?? fallback);
-    const hub = name === "PROOFDESK_HUB_RPC";
-    if (url.username || url.password || (hub
+    const local = name !== "PROOFDESK_CKB_RPC";
+    if (url.username || url.password || (local
       ? !["http:", "https:"].includes(url.protocol) || !loopback.includes(url.hostname)
       : url.protocol !== "https:")) throw new Error();
-    if (hub) hubRpc = url.href;
+    if (name === "PROOFDESK_HUB_RPC") hubRpc = url.href;
+    if (name === "PROOFDESK_RESEARCHER_RPC") researcherRpc = url.href;
   } catch {
-    problem(name, name === "PROOFDESK_HUB_RPC"
-      ? "expected a loopback HTTP(S) URL without credentials"
-      : "expected a browser-accessible HTTPS testnet RPC URL without credentials");
+    problem(name, name === "PROOFDESK_CKB_RPC"
+      ? "expected a browser-accessible HTTPS testnet RPC URL without credentials"
+      : "expected a loopback HTTP(S) URL without credentials");
   }
 }
 
@@ -134,7 +138,7 @@ if (poolDir?.trim() && directory("PROOFDESK_POOL_DIR", poolDir, writable)) {
           continue;
         }
         const entry = JSON.parse(fs.readFileSync(file, "utf8"));
-        if (entry?.id !== name.slice(0, -5) || !pubkey.test(entry.meta?.node_pubkey) ||
+        if (entry?.id !== name.slice(0, -5) || !COMPRESSED_PUBKEY.test(entry.meta?.node_pubkey) ||
             typeof entry.dump?.keys !== "string" || !entry.dump.keys || !Array.isArray(entry.dump.dbs) || !entry.dump.dbs.length) {
           problem("PROOFDESK_POOL_DIR/ready", `${name} is not a usable exported browser-node entry`);
           continue;
@@ -156,14 +160,35 @@ if (visitor) {
   }
 }
 
+let researcherKey;
+if (researcherRpc && researcherRpc === hubRpc) problem("PROOFDESK_RESEARCHER_RPC", "must be separate from the hub RPC");
+if (researcherRpc && hasResearcherKey) {
+  try {
+    const info = await new Hub(researcherRpc, { timeoutMs: 2000, redirect: "error" }).nodeInfo();
+    if (!COMPRESSED_PUBKEY.test(info?.pubkey)) {
+      problem("PROOFDESK_RESEARCHER_RPC", "node_info returned no compressed Fiber public key");
+    } else {
+      researcherKey = info.pubkey.toLowerCase();
+      if (researcherKey !== expectedResearcherKey.toLowerCase()) {
+        problem("PROOFDESK_RESEARCHER_RPC", "node_info public key does not match PROOFDESK_RESEARCHER_PUBKEY");
+      }
+    }
+  } catch {
+    problem("PROOFDESK_RESEARCHER_RPC", "node_info failed; check the local listener and its log");
+  }
+}
+
 if (hubRpc) {
   const hub = new Hub(hubRpc);
   let method = "node_info";
   try {
     const info = await hub.nodeInfo();
-    if (!pubkey.test(info?.pubkey)) {
+    if (!COMPRESSED_PUBKEY.test(info?.pubkey)) {
       problem("PROOFDESK_HUB_RPC", "node_info returned no compressed Fiber public key");
-    } else if (readyExports.length) {
+    } else if (readyExports.length || researcherKey) {
+      if (info.pubkey.toLowerCase() === researcherKey) {
+        problem("PROOFDESK_RESEARCHER_RPC", "hub and researcher must have different identities");
+      }
       method = "list_channels";
       const result = await hub.call(method, [{}]);
       if (!Array.isArray(result?.channels)) {
@@ -171,6 +196,9 @@ if (hubRpc) {
       } else {
         const readyPeers = new Set(result.channels.filter((channel) => channel.state?.state_name === "ChannelReady")
           .map((channel) => String(channel.pubkey).toLowerCase()));
+        if (researcherKey && !readyPeers.has(researcherKey)) {
+          problem("PROOFDESK_RESEARCHER_RPC", "no ChannelReady channel between the hub and researcher");
+        }
         for (const { name, peer } of readyExports) {
           if (!readyPeers.has(peer)) problem("PROOFDESK_POOL_DIR/ready", `${name} has no matching ChannelReady peer on this hub`);
         }
@@ -186,5 +214,5 @@ if (errors.length) {
   for (const error of errors) console.error(error);
   process.exitCode = 1;
 } else {
-  console.log(`Preflight passed. Hub RPC answered and confirmed ${readyExports.length} ready channel export(s).`);
+  console.log(`Preflight passed. Hub and researcher RPCs answered. Hub confirmed the researcher channel and ${readyExports.length} ready channel export(s).`);
 }

@@ -199,3 +199,11 @@ is ever placed in a shell command line.
   unpaid offers wait. At most 3 open challenges per address (fulfilled ones do not count).
   Expired ids are not reused; unpaid offers are capped at 3 per challenge and 500 in total.
 - The worker accepts only an https or local server URL and proves for at most 6 minutes.
+
+## Hosted Testnet demo
+
+The web host runs the hub and receiving researcher as two supervised Fiber
+nodes with separate keys and state. The GPU worker polls the app over HTTPS
+and uses a private loopback SSH forward to issue invoices on the receiving
+node. The hosted receiver can settle existing invoices while the GPU is off.
+See the [hosting guide](../deploy/README.md) and [rehearsal runbook](../deploy/states.md).

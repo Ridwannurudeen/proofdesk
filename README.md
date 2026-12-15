@@ -1,6 +1,8 @@
 # Proofdesk
 
-Proofdesk lets a software maintainer check a bug bounty report before buying it. The researcher can show that an input breaks a published rule without handing over the input up front. The maintainer checks the proof in their browser, pays over Fiber, and uses what the payment reveals to open the report.
+Proofdesk lets a maintainer check whether a hidden input breaks an agreed rule before paying for it. The browser verifies the proof. A successful Fiber payment supplies the value needed, alongside the maintainer’s key, to open the input.
+
+This testnet demo uses public historical bugs. The demo server and hosted prover see submitted inputs, and the demo researcher’s Fiber node receives the bounty. Use public examples only.
 
 ## The three roles
 
@@ -14,7 +16,7 @@ Proofdesk lets a software maintainer check a bug bounty report before buying it.
 
 1. **Write a challenge.** Create a maintainer key in the browser. Pick one of the two built-in programs, set a bounty and an expiry, then sign and publish. The browser shows the exact file it signs and gives you a link to the challenge.
 2. **Open the researcher's desk.** The desk checks the signed challenge and shows its rule and price. Use the known public example for the demo. **Try it** checks the rule in the browser. **Prove and send sealed offer** queues the job and shows its progress. Follow the link when the offer is ready. Proving runs in the background and may take longer than the tour.
-3. **Buy the report.** Open the offer in the browser that holds the maintainer key and read the checks beside the sealed report. With a funded route, the **Pay … & open** button pays the invoice. After settlement, the report opens. See the old revision fail, select **Apply the fix and replay**, and download the input as a regression test.
+3. **Buy the report.** Open the offer in the browser that holds the maintainer key and read the checks beside the sealed report. With a funded route, the **Pay … & open** button pays the invoice. After settlement, the report opens and replays the input on the old revision. Choose **Replay on the fixed revision** to check the correction. Download the input or choose **Download offline replay kit**. Unzip the kit and run `node replay.mjs` in the extracted folder to repeat the comparison offline.
 
 ## What runs in the demo
 
@@ -61,6 +63,8 @@ cargo test --locked --manifest-path prover/Cargo.toml -p pdcore --features chron
 ```
 
 ## Verify a challenge and offer without Proofdesk's server
+
+Run `make verify-samples` from the repository root to verify both included examples without a Fiber node or payment. Use a POSIX shell with `sed`, GNU Make and a Rust toolchain. You can also choose **Download verification package** in the purchase screen’s evidence panel and open the file in the standalone verifier at `/verify.html`.
 
 Save the exact challenge `.json` and its matching `.sig` under `challenges/`. Put `receipt.bin` and `meta.json` in an offer folder. The purchase screen's evidence panel provides both offer files, plus the JSON and signature for a visitor challenge. The stock challenges ship with the repo. Use a maintainer public key obtained independently to pin the signer. Otherwise the CLI verifies the signature against the key declared by the file.
 

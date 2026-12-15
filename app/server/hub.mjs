@@ -1,7 +1,9 @@
 // Minimal JSON-RPC client for the Proofdesk hub's native Fiber node.
 export class Hub {
-  constructor(rpcUrl) {
+  constructor(rpcUrl, { timeoutMs = 20000, redirect = "follow" } = {}) {
     this.url = rpcUrl;
+    this.timeoutMs = timeoutMs;
+    this.redirect = redirect;
   }
 
   async call(method, params = []) {
@@ -9,7 +11,8 @@ export class Hub {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(this.timeoutMs),
+      redirect: this.redirect,
     });
     const body = await res.json();
     if (body.error) throw new Error(`${method}: ${JSON.stringify(body.error)}`);

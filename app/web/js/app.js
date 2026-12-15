@@ -11,6 +11,7 @@ import { el, fill, hex, unhex, sha256Hex, fromBase64, sleep, shannonsToCkb, hexd
 import { keyFor, myKey, myChallenges, isVisitorId } from "./keys.js";
 import { initV2 } from "./v2.js";
 import { downloadKit } from "./kit.js";
+import { regressionTest } from "./regression.js";
 
 const store = window.localStorage;
 const FAST_POLL_MS = 250;
@@ -858,6 +859,56 @@ function fiberReceipt(ctx, rec, opened, hashMatched = opened) {
   );
 }
 
+function keepDownloads({ challengeId, challengeBytes, challengeSig, offerId, oldRev, fixedRev, inputBytes }) {
+  const msg = el("p", { class: "small muted", role: "status" });
+  let rustTest = null;
+  try {
+    rustTest = regressionTest(challengeId, inputBytes);
+  } catch {
+    rustTest = null;
+  }
+  return [
+    el(
+      "p",
+      { class: "buttons" },
+      el("button", { type: "button", onclick: () => download(`${challengeId}-regression-${offerId}.bin`, inputBytes) }, "Download the input as a regression test"),
+      rustTest
+        ? el(
+            "button",
+            { type: "button", onclick: () => download(rustTest.filename, rustTest.source, "text/x-rust") },
+            "Download Rust regression test",
+          )
+        : null,
+      challengeSig
+        ? el(
+            "button",
+            {
+              type: "button",
+              onclick: () =>
+                downloadKit({
+                  challengeFile: challengeBytes,
+                  signatureHex: challengeSig,
+                  challengeId,
+                  oldRev,
+                  fixedRev,
+                  inputBytes,
+                  wasmEntry: state.cfg.wasmEntry,
+                  filename: `${challengeId}-replay-kit-${offerId}.zip`,
+                  onError: (e) => (msg.textContent = `Could not build replay kit: ${e.message}`),
+                }),
+            },
+            "Download offline replay kit",
+          )
+        : null,
+    ),
+    rustTest
+      ? el("p", { class: "small muted" }, "Rust regression test: a Cargo test for the upstream crate (fails on the old revision, passes on the fixed one).")
+      : null,
+    challengeSig ? el("p", { class: "small muted" }, "Replay kit: runs offline with Node; uses Proofdesk's copy of the rule, not the upstream project's own test.") : null,
+    msg,
+  ];
+}
+
 // ---------- the opened report ----------
 
 async function reportScreen(token, ctx, rec) {
@@ -937,7 +988,6 @@ async function reportScreen(token, ctx, rec) {
 
   const text = printable(x);
   const fixPairs = fix && typeof fix === "object" ? Object.entries(fix).map(([a, b]) => [a, typeof b === "string" ? b : JSON.stringify(b)]) : [];
-  const kitMsg = el("p", { class: "small muted", role: "status" });
   const openedDoc = el("figure", { class: "sealed opened", "aria-label": "Opened report" },
     el("div", { class: "sealed-body" },
       el("p", { class: "doc-head mono" }, `REPORT · ${ctx.challengeId} · offer ${ctx.offer.offer_id}`),
@@ -970,34 +1020,15 @@ async function reportScreen(token, ctx, rec) {
           fixPairs.length ? kv(fixPairs) : el("p", { class: "muted small" }, fixError ? `Fix details unavailable: ${fixError}` : "No fix details published."),
         ),
         el("h3", {}, "Keep it"),
-        el(
-          "p",
-          { class: "buttons" },
-          el("button", { type: "button", onclick: () => download(`${ctx.challengeId}-regression-${ctx.offer.offer_id}.bin`, x) }, "Download the input as a regression test"),
-          ctx.challengeSig
-            ? el(
-                "button",
-                {
-                  type: "button",
-                  onclick: () =>
-                    downloadKit({
-                      challengeFile: ctx.challengeBytes,
-                      signatureHex: ctx.challengeSig,
-                      challengeId: ctx.challengeId,
-                      oldRev: ctx.challenge.old_rev,
-                      fixedRev: fix?.fixed_rev,
-                      inputBytes: x,
-                      wasmEntry: state.cfg.wasmEntry,
-                      filename: `${ctx.challengeId}-replay-kit-${ctx.offer.offer_id}.zip`,
-                      onError: (e) => (kitMsg.textContent = `Could not build replay kit: ${e.message}`),
-                    }),
-                },
-                "Download offline replay kit",
-              )
-            : null,
-        ),
-        ctx.challengeSig ? el("p", { class: "small muted" }, "Replay kit: runs offline with Node; uses Proofdesk's copy of the rule, not the upstream project's own test.") : null,
-        kitMsg,
+        keepDownloads({
+          challengeId: ctx.challengeId,
+          challengeBytes: ctx.challengeBytes,
+          challengeSig: ctx.challengeSig,
+          offerId: ctx.offer.offer_id,
+          oldRev: ctx.challenge.old_rev,
+          fixedRev: fix?.fixed_rev,
+          inputBytes: x,
+        }),
         el("h3", {}, "Check the maintainer key"),
         el("button", { type: "button", onclick: relayTry }, "Try to open with a random key"),
         relayMsg,
@@ -1077,7 +1108,6 @@ async function recordedScreen(token) {
     opened = null;
   }
   const p = r.payment;
-  const recKitMsg = el("p", { class: "small muted", role: "status" });
   show(
     el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges"), " / recorded run"),
     el("h1", {}, "Recorded run"),
@@ -1088,35 +1118,14 @@ async function recordedScreen(token) {
         checklist(live),
         replays.length ? [el("h3", {}, "Replay, now"), checklist(replays)] : [el("h3", {}, "Replay, as recorded (not re-run: a check above did not pass)"), kv([["old revision", `${r.replay.old.verdict}: ${r.replay.old.detail ?? ""}`], ["fixed revision", `${r.replay.fixed.verdict}: ${r.replay.fixed.detail ?? ""}`]])],
         opened?.x
-          ? [
-              el(
-                "p",
-                { class: "buttons" },
-                el("button", { type: "button", onclick: () => download(`${r.challenge.id}-regression-${r.offer.offer_id}.bin`, opened.x) }, "Download the input as a regression test"),
-                r.challenge.signature
-                  ? el(
-                      "button",
-                      {
-                        type: "button",
-                        onclick: () =>
-                          downloadKit({
-                            challengeFile: challengeBytes,
-                            signatureHex: r.challenge.signature,
-                            challengeId: r.challenge.id,
-                            oldRev: challenge.old_rev,
-                            inputBytes: opened.x,
-                            wasmEntry: state.cfg.wasmEntry,
-                            filename: `${r.challenge.id}-replay-kit-${r.offer.offer_id}.zip`,
-                            onError: (e) => (recKitMsg.textContent = `Could not build replay kit: ${e.message}`),
-                          }),
-                      },
-                      "Download offline replay kit",
-                    )
-                  : null,
-              ),
-              r.challenge.signature ? el("p", { class: "small muted" }, "Replay kit: runs offline with Node; uses Proofdesk's copy of the rule, not the upstream project's own test.") : null,
-              recKitMsg,
-            ]
+          ? keepDownloads({
+              challengeId: r.challenge.id,
+              challengeBytes,
+              challengeSig: r.challenge.signature,
+              offerId: r.offer.offer_id,
+              oldRev: challenge.old_rev,
+              inputBytes: opened.x,
+            })
           : null,
       ),
       el("section", { class: "checkpanel recorded", "aria-label": "Recorded payment" },

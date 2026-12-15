@@ -7,7 +7,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { loadConfig } from "./config.mjs";
+import { COMPRESSED_PUBKEY, loadConfig } from "./config.mjs";
 import { Hub } from "./hub.mjs";
 import { Pool, RateLimit, clientKey } from "./pool.mjs";
 import { Catalog, validId } from "./offers.mjs";
@@ -32,6 +32,16 @@ const MAX_BODY = 2 * 1024 * 1024;
 export async function createApp(cfg, { admin = null } = {}) {
   const hub = new Hub(cfg.hubRpc);
   const hubInfo = await hub.nodeInfo();
+  const receiver = cfg.researcherRpc && COMPRESSED_PUBKEY.test(cfg.researcherPubkey)
+    ? new Hub(cfg.researcherRpc, { timeoutMs: 2000, redirect: "error" }) : null;
+  let receiverCheck;
+  async function researcherOnline() {
+    if (!receiver) return null;
+    receiverCheck ??= receiver.nodeInfo()
+      .then((info) => typeof info?.pubkey === "string" && info.pubkey.toLowerCase() === cfg.researcherPubkey.toLowerCase(), () => false)
+      .finally(() => { receiverCheck = undefined; });
+    return receiverCheck;
+  }
   const pool = new Pool(cfg.poolDir);
   const maintainerKey = fs.readFileSync(cfg.maintainerKeyFile, "utf8").trim();
   if (!/^[0-9a-f]{64}$/.test(maintainerKey)) throw new Error("maintainer key file must hold 64 hex characters");
@@ -269,6 +279,7 @@ export async function createApp(cfg, { admin = null } = {}) {
         hubWs: cfg.hubWs,
         ckbRpc: cfg.ckbRpc,
         researcherPubkey: cfg.researcherPubkey || null,
+        researcherOnline: await researcherOnline(),
         hubFeePpm,
         recordedRun: recording != null,
         wasmEntry: wasmEntry(),
@@ -285,7 +296,15 @@ export async function createApp(cfg, { admin = null } = {}) {
       const offerId = url.searchParams.get("offer");
       if (offerId != null) {
         if (!validId(offerId)) return json(res, 400, { error: "bad offer id" });
-        Object.assign(out, await routeHealth.canCarry(offerId));
+        if (await researcherOnline() === false) {
+          const offer = catalog.readOffer(offerId);
+          if (!offer || catalog.isConsumed(offerId) || !catalog.challenge(offer.meta.challenge_id)) {
+            return json(res, 404, { error: "unknown offer" });
+          }
+          Object.assign(out, { can_carry: false, reason: "unreachable" });
+        } else {
+          Object.assign(out, await routeHealth.canCarry(offerId));
+        }
       }
       return json(res, 200, out);
     }

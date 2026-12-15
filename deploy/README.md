@@ -1,26 +1,27 @@
 # Host Proofdesk on CKB Testnet
 
-The Linux host runs nginx, one Proofdesk Node.js process, and a native Fiber
-hub. The browser gets the page and API over HTTPS, then runs its own Fiber
-node and reaches the hub over a second hostname using WSS. nginx forwards that
-WebSocket to the hub's P2P listener. The hub routes payments to the researcher's
-Fiber node on the GPU machine. The app uses the hub's separate loopback
-JSON-RPC port for invoice and route checks.
+The Linux host runs nginx, the Proofdesk app, and two always-on Fiber Testnet
+nodes. Both Fiber nodes bind P2P and JSON-RPC to loopback. nginx serves the
+app over HTTPS and forwards a second hostname's WSS traffic to the hub's
+P2P listener. The hub routes browser payments to the receiver on the same host.
+Use the [owner checklist](OWNER-CHECKLIST.md) to provision the host and the
+[rehearsal runbook](states.md) to check each failure mode.
 
 The pool filler is an operator command on the Linux host. It runs headless
 Chrome and opens a funded browser-to-hub channel for each entry. Its signing
 server listens on an ephemeral loopback port. The public app gives out the
 exported state once by moving it from `ready/` to `handed/`. The GPU machine
-runs the CUDA prover CLI, the polling worker, and the researcher's native Fiber
-node. The worker dials the HTTPS app and talks to its own node on loopback.
-The researcher node initiates its P2P connection to the hub. This layout
-requires no inbound port on the GPU machine.
+runs the CUDA prover CLI and the polling worker. The worker polls and
+uploads offers over HTTPS. A loopback SSH forward lets the prover create
+invoices on the hosted researcher. The GPU and forward can both go offline
+while the hosted receiver continues to settle existing invoices.
 
 [proofdesk.service](proofdesk.service) uses systemd so the host can supervise
 the single app process, collect its logs, and restrict its writes to
 `/var/lib/proofdesk`. The browser pool and proving queue need persistent local
-storage. Keep one app process per state directory. The unit does not run the
-pool filler or manage Fiber. Systemd behavior is documented in
+storage. Keep one app process per state directory. The app unit wants the
+two independently supervised Fiber units at startup and stays up when the
+receiver stops. Systemd behavior is documented in
 [systemd.service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
 and [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).
 
@@ -33,9 +34,8 @@ and [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/syste
    upstreams are app HTTP on `127.0.0.1:8790` and hub P2P WebSocket on
    `127.0.0.1:8238`. Adjust the unit and proxy together if the host uses
    different paths or ports. If the host has IPv4 only, omit the IPv6 listeners.
-   Expose 80 and 443 to visitors. Allow native hub P2P on TCP 8228 from the
-   researcher's egress address or via an operator-controlled private network.
-   Keep both Fiber RPC listeners and the app HTTP upstream private.
+   Expose 80 and 443 to visitors. Keep the upstreams private and use
+   restricted SSH access for the GPU forward.
 2. **Stage a release and its state.** Put the same reviewed revision at
    `/opt/proofdesk` on the host and on the GPU machine. Run `npm ci` in
    `/opt/proofdesk/app` on the host, including dev dependencies for
@@ -69,12 +69,23 @@ and [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/syste
    Visitor maintainers make their own keys in the browser. If enabling the
    worker, generate a random shared bearer token of at least 24 characters
    and provision it privately on both machines.
-4. **Start and peer the two Fiber nodes.** Use the pinned fnn v0.10.1 Testnet
-   binary and Testnet config. On the hub use `fiber.listening_addr` for
-   native TCP on 8228 and add `/ip4/127.0.0.1/tcp/8238/ws` under
-   `fiber.listening_addrs`. Set `rpc.listening_addr` to `127.0.0.1:8237`.
-   On the researcher keep both listeners bound to loopback and its RPC at
-   `127.0.0.1:8227`. From the researcher's local RPC, call `connect_peer`
+4. **Start and peer the two Fiber nodes on the web host.** Use the pinned
+   fnn v0.10.1 Testnet binary and separate copies of the Testnet config.
+
+   | Field | Hub | Researcher |
+   | --- | --- | --- |
+   | Config | /etc/proofdesk/hub.yml | /etc/proofdesk/researcher.yml |
+   | State and keys | /var/lib/proofdesk-fiber-hub | /var/lib/proofdesk-fiber-researcher |
+   | `fiber.listening_addr` | `/ip4/127.0.0.1/tcp/8228` | `/ip4/127.0.0.1/tcp/18228` |
+   | `fiber.listening_addrs` | `["/ip4/127.0.0.1/tcp/8238/ws"]` | `[]` |
+   | `rpc.listening_addr` | `127.0.0.1:8237` | `127.0.0.1:18227` |
+   | `fiber.announce_listening_addr` | `false` | `false` |
+   | `fiber.announced_addrs` | `["/dns4/hub.proofdesk.example/tcp/443/wss"]` | `[]` |
+
+   Use the separate systemd services in the [owner checklist](OWNER-CHECKLIST.md).
+   Substitute the actual hub name in the advertised WSS address. fnn appends
+   the hub peer ID to that address.
+   From the researcher's local RPC, call `connect_peer`
    with `address` set to the hub's native TCP multiaddr, including the hub's
    peer ID. Verify the connected peer and the compressed public keys with
    `list_peers` and `node_info`. The browser multiaddr is
@@ -86,28 +97,32 @@ and [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/syste
    and [peer RPC parameters](https://github.com/nervosnetwork/fiber/blob/v0.10.1/crates/fiber-json-types/src/peer.rs).
 5. **Build the route and stock offers.** Bring up two public, plain-CKB
    hub-to-researcher channels and wait for `ChannelReady`. The funded outbound
-   balance must cover the highest offered price and fees. A round-trip
-   self-payment also needs return liquidity on the second channel. If using
-   the operator's `hub-ops.mjs` from the app host, it needs both RPCs.
-   The GPU operator can initiate a temporary SSH reverse forward with
-   `ssh -NT -o ExitOnForwardFailure=yes -R 127.0.0.1:18227:127.0.0.1:8227 <operator>@<web-host>`
-   and set `PROOFDESK_RESEARCHER_RPC` to `http://127.0.0.1:18227` for those
-   commands on the host. Keep the tunnel loopback-only and close it after
-   the operator work. With the app settings loaded, use
+   balance must cover the offered price and fees. Stock bounties are 1 CKB,
+   and visitor challenges can reach 5 CKB. A round-trip
+   self-payment also needs return liquidity on the second channel. With the
+   hosted settings loaded, use
    `node app/tools/hub-ops.mjs open <approved-ckb>` once per intended
-   channel and `node app/tools/hub-ops.mjs status` to inspect the pair.
+   channel and use the visitor maximum when forecasting capacity.
+
+   ```sh
+   node app/tools/hub-ops.mjs status --price 500000000
+   ```
+
+   `--price` sets the forecast price in shannons. The health command sets
+   its self-payment amount separately with `--amount`.
    `node app/tools/hub-ops.mjs health` sends a small real testnet
    self-payment. Use it separately when approved, with the intended pool
    path so its `health.json` reaches the app. On the GPU machine, build the
    CLI as described in [prover/README.md](../prover/README.md) with
    `prover/scripts/env.sh`, the pinned Docker guest build and CUDA.
    Confirm `proofdesk image-ids` matches the stock challenges. Run
-   `bash prover/scripts/make-offers.sh <program> <count>` against the
-   researcher's local RPC. Stage fresh `receipt.bin`, `invoice.txt` and
-   `meta.json` directories in the host's offers directory. Keep all
+   `FIBER_RPC=http://127.0.0.1:18227 bash prover/scripts/make-offers.sh <program> <count>`
+   with the SSH forward below running. Copy each complete `<offer-id>/`
+   directory into `/var/lib/proofdesk/offers/`. Set ownership to
+   `proofdesk:proofdesk` and confirm the service account can read
+   `receipt.bin`, `invoice.txt` and `meta.json`. Keep all
    payment secrets, node databases and raw inputs off the web host's public
-   file roots. The [OpenSSH manual](https://man.openbsd.org/ssh#R) describes
-   the reverse forward.
+   file roots.
 6. **Install TLS before filling the pool.** Create
    `/var/www/proofdesk-acme`, then install only the port-80 block from
    [proofdesk.nginx.conf](proofdesk.nginx.conf), with the actual names. Put it
@@ -142,8 +157,9 @@ and [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/syste
 8. **Preflight, then start the app.** Launch from `/opt/proofdesk` using the
    same settings file and service user. Preflight reports all the
    configuration problems it finds, checks the saved pool exports on disk, and
-   uses `node_info` and `list_channels` to confirm each exported peer has a
-   ready channel on this hub. Actual routing still depends on peer connectivity
+   uses `node_info` to check both identities and `list_channels` to confirm
+   the hub has a ready channel to the researcher and to each exported peer.
+   Actual routing still depends on peer connectivity
    and liquidity. The initial pool gate runs manually so a later empty
    pool does not stop the app from restarting and serving existing users.
 
@@ -160,7 +176,8 @@ and [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/syste
    `node --env-file=<private-worker-settings-file> prover/worker/worker.mjs`
    under the GPU machine's process supervisor. Check `GET /api/prover` for
    worker polling and queue status. On a separate machine run
-   `node deploy/smoke.mjs https://<site-host>` from the checkout. It checks
+   `node deploy/smoke.mjs https://<site-host>` and
+   `node deploy/rehearse.mjs https://<site-host>` from the checkout. Smoke checks
    the public config, the exact signed stock challenge bytes, security headers,
    and compilation of the served verifier WASM. Signatures are checked
    against the keys in the served challenge files. It uses only GET requests
@@ -169,6 +186,17 @@ and [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/syste
    (the browser's Network panel shows the upgrade). A successful pool fill
    also exercises the WSS endpoint from the host. Run the
    [security checklist](SECURITY-CHECKLIST.md) before exposing the demo.
+
+### Purchase readiness
+
+Smoke can pass with an empty channel pool. Before a live demo, check these
+responses on the hosted site.
+
+- Confirm `poolAvailable > 0` in `/api/config`.
+- Confirm `offers_open > 0` for each featured stock challenge in `/api/challenges`.
+- For each featured offer, call `/api/health?offer=<offer-id>` and confirm
+  `can_carry: true` in the JSON. This dry run checks the hub-to-researcher
+  route at the invoice amount. It uses no browser channel and sends no payment.
 
 ## Server and filler settings
 
@@ -183,6 +211,8 @@ PROOFDESK_POOL_DIR=/var/lib/proofdesk/pool
 PROOFDESK_VISITOR_DIR=/var/lib/proofdesk/visitor
 PROOFDESK_OFFERS_DIR=/var/lib/proofdesk/offers
 PROOFDESK_TRUST_PROXY=1
+PROOFDESK_RESEARCHER_RPC=http://127.0.0.1:18227
+PROOFDESK_RESEARCHER_PUBKEY=<receiving-node-compressed-key>
 ```
 
 Use the actual hub name and peer ID. Add the shared worker token privately
@@ -203,7 +233,8 @@ when enabling the GPU worker.
 | `PROOFDESK_EXAMPLES_DIR` | Known public replay inputs for the desk. Defaults to `prover/inputs/`. |
 | `PROOFDESK_TRUST_PROXY` | Defaults off. Set to `1` for the supplied loopback nginx proxy. The app reads the last forwarded client address for quotas and forwarded scheme and host for origin checks. |
 | `PROOFDESK_HANDOFFS_PER_IP_HOUR` | Funded hand-off attempts per address per hour. Defaults to 3. |
-| `PROOFDESK_RESEARCHER_PUBKEY` | Researcher compressed node key in the browser config. Defaults empty. |
+| `PROOFDESK_RESEARCHER_RPC` | The hosted unit and preflight default to `http://127.0.0.1:18227`. Set explicitly in shared settings for operator commands. Outside the hosted unit monitoring is opt-in. |
+| `PROOFDESK_RESEARCHER_PUBKEY` | Compressed receiving-node key without a 0x prefix. Required for hosted preflight and monitoring. |
 | `PROOFDESK_RECORDED_RUN` | Path to a real, validated testnet purchase recording. Defaults off. Use only a recording whose offer this instance already marks consumed. |
 | `PROOFDESK_VISITOR_DIR` | Visitor challenge store. Defaults to `<pool>/visitor-challenges`. Create it outside the checkout. |
 | `PROOFDESK_VISITOR_MAX` | Total current visitor challenges. Defaults to 200. |
@@ -220,19 +251,29 @@ when enabling the GPU worker.
 | `PROOFDESK_SPONSOR_PER_HOUR` | Filler signatures per hour in the ledger. Defaults to 10. |
 | `PROOFDESK_MAX_SLOT` | Highest allowed derived funding slot. Defaults to 20, with slot 0 the original signer. |
 
-The tools also read `PROOFDESK_CHROME` to choose a Chrome or Chromium
-executable and `PROOFDESK_RESEARCHER_RPC` for private operator status and
-channel commands (default loopback port 8227).
+The filler reads `PROOFDESK_CHROME` to choose a Chrome or Chromium executable.
+Load the hosted settings for operator commands so they use the hosted receiver.
 
 ## GPU worker settings
 
-These come from [prover/worker/lib.mjs](../prover/worker/lib.mjs).
+On the GPU machine, open the SSH forward inside the Linux or WSL environment
+where the prover CLI runs. Use a restricted forwarding account and verify
+the SSH host key. Keep the forward open while making offers.
+
+```sh
+ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:18227:127.0.0.1:18227 "$FORWARD_USER@$WEB_HOST"
+```
+
+Confirm `node_info` through the forward returns the hosted receiver's key.
+Treat access to the forward as access to the receiver's RPC. These settings
+come from [prover/worker/lib.mjs](../prover/worker/lib.mjs). An isolated
+development machine can still point `FIBER_RPC` at its own researcher node.
 
 | Setting | Purpose and default |
 | --- | --- |
 | `PROOFDESK_SERVER_URL` | Required. App's final HTTPS URL. Plain HTTP works only on loopback. Redirects are refused. |
 | `PROOFDESK_WORKER_TOKEN` | Required. Same credential as the app. |
-| `FIBER_RPC` | Researcher's local RPC, default `http://127.0.0.1:8227`. |
+| `FIBER_RPC` | Set `http://127.0.0.1:18227` explicitly for the hosted SSH forward. |
 | `PROOFDESK_BIN` | Prover CLI on the machine running the prover. Defaults to `~/proofdesk-target/release/proofdesk`. |
 | `SECRETS_DIR` | Where the CLI writes payment secrets. Defaults to `~/proofdesk-secrets/k`. Use a private directory outside the repo and job scratch. |
 | `PROOFDESK_WORKER_DIR` | Job scratch directory. Defaults to `proofdesk-worker` in the OS temp directory. Use a dedicated private location. |
@@ -253,7 +294,7 @@ These come from [prover/worker/lib.mjs](../prover/worker/lib.mjs).
 | Browser cannot sync CKB or route the invoice | Check browser CORS and HTTPS access to the configured Testnet CKB RPC. Check the hub and researcher's peers, channel state, invoice expiry, and outbound balances. Use `/api/health?offer=<offer-id>` for the app's read-only route check. |
 | Hand-off returns 429 or 503 | Check nginx's forwarded address and the app's quota, `/api/config` pool count and pool file permissions. Refill under the operator workflow. Keep handed state retired. |
 | Filler refuses or stalls | Read Chrome and filler output. Check operator ledger, funded plain cells, pending funding and hub on-chain funds. Reconcile any funding transaction before retrying. |
-| Worker appears offline, jobs wait or offers never arrive | Check `/api/prover` and GPU worker logs. Check the shared token, worker URL, local researcher RPC, CUDA CLI, free disk and offer limits. A busy worker can look offline while proving because the app expects a worker request within 30 seconds. |
+| Worker appears offline, jobs wait or offers never arrive | Check `/api/prover` and GPU worker logs. Check the shared token, worker URL, SSH forward, hosted receiver, CUDA CLI, free disk and offer limits. A busy worker can look offline while proving because the app expects a worker request within 30 seconds. |
 | No usable stock offer | Inspect invoice expiry, `offers_open`, and whether the staged offer belongs to this exact signed challenge and live researcher node. Refresh expired offers on the GPU machine. |
 
 To roll back an app or proxy change, stop the app and worker, restore the last

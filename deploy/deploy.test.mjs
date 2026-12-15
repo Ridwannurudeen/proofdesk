@@ -54,8 +54,14 @@ async function setup(t) {
       : { error: { message: "unsupported by fixture" } }));
   });
   const hub = await listen(t, fakeHub);
+  const researcherKey = loadKey(crypto.randomBytes(32).toString("hex")).pubkey;
+  const receiver = { pubkey: researcherKey };
+  const researcher = await listen(t, http.createServer((_, res) => res.end(JSON.stringify({ result: receiver }))));
+  channels.push({ pubkey: researcherKey, state: { state_name: "ChannelReady" } });
   const env = {
     PROOFDESK_HUB_RPC: hub,
+    PROOFDESK_RESEARCHER_RPC: researcher,
+    PROOFDESK_RESEARCHER_PUBKEY: researcherKey,
     PROOFDESK_HUB_WS: "/dns4/hub.proofdesk.example/tcp/443/wss/p2p/QmPTGvCtz5KZnkMwHGEucCPNNFegy3tod3f7ug4FYkdYH5",
     PROOFDESK_TRUST_PROXY: "1",
     PROOFDESK_MAINTAINER_KEY_FILE: maintainerKeyFile,
@@ -65,8 +71,58 @@ async function setup(t) {
     PROOFDESK_VISITOR_DIR: dirs.visitor,
   };
   const cfg = loadConfig(env);
-  return { cfg, dirs, env, channels, maintainer, maintainerKeyFile, requests, root };
+  return { cfg, dirs, env, channels, maintainer, maintainerKeyFile, requests, root, receiver };
 }
+
+test("researcher RPC without a usable pubkey loads with monitoring disabled", async (t) => {
+  const { env, requests } = await setup(t);
+  const rpcOnly = { ...env, PROOFDESK_RESEARCHER_PUBKEY: undefined };
+  const legacyRpc = "http://127.0.0.1:8227";
+  assert.equal(loadConfig({ ...rpcOnly, PROOFDESK_RESEARCHER_RPC: legacyRpc }).researcherRpc, legacyRpc);
+  assert.throws(() => loadConfig({ ...rpcOnly, PROOFDESK_RESEARCHER_RPC: "https://researcher.example" }), /loopback HTTP/);
+
+  for (const pubkey of [undefined, "invalid"]) {
+    const cfg = loadConfig({ ...rpcOnly, PROOFDESK_RESEARCHER_RPC: env.PROOFDESK_HUB_RPC, PROOFDESK_RESEARCHER_PUBKEY: pubkey });
+    requests.length = 0;
+    const { server } = await createApp(cfg);
+    const base = await listen(t, server);
+    const response = await fetch(base + "/api/config");
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).researcherOnline, null);
+    assert.deepEqual(requests, ["node_info"]);
+  }
+});
+
+test("hosted preflight requires a researcher pubkey even with a configured RPC", async (t) => {
+  const { cfg, env, maintainer } = await setup(t);
+  new Pool(cfg.poolDir).add({ node_pubkey: maintainer.pubkey }, { keys: "fixture", dbs: [{}] });
+  delete env.PROOFDESK_RESEARCHER_PUBKEY;
+  await assert.rejects(run("preflight", [], env), (e) => {
+    assert.equal(e.code, 1);
+    assert.equal(e.stderr.trim(), "PROOFDESK_RESEARCHER_PUBKEY: required");
+    return true;
+  });
+});
+
+test("preflight and public health refuse a receiver with the wrong identity", async (t) => {
+  const { cfg, env, maintainer, receiver } = await setup(t);
+  new Pool(cfg.poolDir).add({ node_pubkey: maintainer.pubkey }, { keys: "fixture", dbs: [{}] });
+  const { server, catalog } = await createApp(cfg);
+  const offerId = "chrono-1705-0000000000000000";
+  catalog.writeOffer(offerId, {
+    receipt: Buffer.from("fixture"),
+    invoice: "fixture",
+    meta: { challenge_id: "chrono-1705", payee: receiver.pubkey },
+  });
+  const base = await listen(t, server);
+  const json = async (route) => (await fetch(base + route)).json();
+  assert.equal((await json("/api/config")).researcherOnline, true);
+  receiver.pubkey = maintainer.pubkey;
+  assert.equal((await json("/api/config")).researcherOnline, false);
+  assert.equal((await json(`/api/health?offer=${offerId}`)).can_carry, false);
+  assert.equal((await fetch(base + "/api/health?offer=unknown")).status, 404);
+  await assert.rejects(run("preflight", [], env), /node_info public key does not match/);
+});
 
 test("preflight accepts a private key and a populated pool backed by a ready hub channel", async (t) => {
   const { cfg, env, maintainer, requests } = await setup(t);
@@ -160,4 +216,40 @@ test("smoke rejects a proxy response missing security headers", async (t) => {
     assert.match(e.stderr, /cross-origin-opener-policy/);
     return true;
   });
+});
+
+test("rehearse distinguishes the four states without leasing or spending", async (t) => {
+  const requests = [];
+  let state = "A";
+  let stock = 1;
+  const base = await listen(t, http.createServer((req, res) => {
+    requests.push([req.method, req.url]);
+    res.setHeader("Content-Type", "application/json");
+    const answers = {
+      "/api/config": { network: "testnet", researcherOnline: state !== "C", recordedRun: true, poolAvailable: 2 },
+      "/api/prover": { configured: true, online: state === "A" },
+      "/api/challenges": PROGRAMS.map((id) => ({ id, offers_open: stock })),
+      "/api/recorded-run": { kind: "proofdesk-recorded-run/v1", recorded_at: "2026-12-15T00:00:00Z" },
+    };
+    if (state === "D" && req.url === "/api/config") res.statusCode = 502;
+    else if (!Object.hasOwn(answers, req.url)) res.statusCode = 404;
+    res.end(JSON.stringify(answers[req.url] ?? {}));
+  }));
+  for (const [verdict, expected] of [
+    ["A", /A: All online/],
+    ["B", /B: GPU worker offline/],
+    ["C", /C: Receiving node unavailable.*#\/recorded/],
+    ["D", /D: App unavailable/],
+  ]) {
+    state = verdict;
+    requests.length = 0;
+    assert.match((await run("rehearse", [base], {})).stdout, expected);
+    assert.deepEqual(requests.map(([method]) => method), Array(requests.length).fill("GET"));
+    assert.deepEqual(requests.map(([, route]) => route).sort(), (verdict === "D"
+      ? ["/api/config"]
+      : ["/api/challenges", "/api/config", "/api/prover", "/api/recorded-run"]));
+  }
+  state = "B";
+  stock = 0;
+  await assert.rejects(run("rehearse", [base], {}), /no unpaid stock offers/);
 });

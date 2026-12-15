@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_DIR = path.resolve(APP_DIR, "..");
+export const DEFAULT_RESEARCHER_RPC = "http://127.0.0.1:18227";
+export const COMPRESSED_PUBKEY = /^0[23][0-9a-f]{64}$/i;
 
 function required(env, name) {
   const v = env[name];
@@ -46,6 +48,7 @@ export function loadConfig(env = process.env) {
     // X-Forwarded-For entry, which that proxy appends.
     trustProxy: env.PROOFDESK_TRUST_PROXY === "1",
     researcherPubkey: env.PROOFDESK_RESEARCHER_PUBKEY ?? "",
+    researcherRpc: env.PROOFDESK_RESEARCHER_RPC ?? "",
     // Off by default. Point it at a recording written by a real full purchase only.
     recordedRunFile: env.PROOFDESK_RECORDED_RUN ?? "",
     // Version 2: visitor challenges (outside the repository), proving jobs, the worker.
@@ -64,6 +67,12 @@ export function loadConfig(env = process.env) {
   };
   if (!Number.isInteger(cfg.port) || cfg.port < 0 || cfg.port > 65535) throw new Error("bad PROOFDESK_PORT");
   if (cfg.workerToken && cfg.workerToken.length < 24) throw new Error("PROOFDESK_WORKER_TOKEN must be at least 24 characters");
+  if (cfg.researcherRpc) {
+    const url = new URL(cfg.researcherRpc);
+    if (!["127.0.0.1", "[::1]"].includes(url.hostname) || !["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+      throw new Error("PROOFDESK_RESEARCHER_RPC must be a loopback HTTP(S) URL without credentials");
+    }
+  }
   if (!cfg.visitorDir) cfg.visitorDir = path.join(cfg.poolDir, "visitor-challenges");
   if (path.resolve(cfg.visitorDir).startsWith(path.resolve(REPO_DIR) + path.sep)) throw new Error("PROOFDESK_VISITOR_DIR must be outside the repository");
   if (!fs.existsSync(cfg.maintainerKeyFile)) throw new Error(`key file not found: ${cfg.maintainerKeyFile}`);
