@@ -368,8 +368,8 @@ export function initV2(ui) {
   async function proverLine() {
     try {
       const p = await getJson("/api/prover");
-      if (!p.configured) return ["fail", "No prover", "This server has no prover connected, so sealed offers cannot be made here. You can still try inputs in your browser."];
-      if (!p.online) return ["fail", "Prover offline", `The prover has not checked in for over 30 seconds. Jobs wait in the queue (${p.waiting} of ${p.max_waiting} places used) until it is back.`];
+      if (!p.configured) return ["fail", "No prover", "Fresh proofs are paused. You can still try inputs in your browser.", true];
+      if (!p.online) return ["fail", "Prover offline", `Fresh proofs are paused. Jobs wait in the queue (${p.waiting} of ${p.max_waiting} places used) until the prover is back.`, true];
       return ["ok", "Prover online", `${p.waiting} job(s) waiting.`];
     } catch (e) {
       return ["fail", "Unknown", `cannot ask the server: ${e.message}`];
@@ -531,9 +531,9 @@ export function initV2(ui) {
       }
     });
     const paintProver = async () => {
-      const [kind, word, detail] = await proverLine();
+      const [kind, word, detail, paused] = await proverLine();
       if (token !== state.view) return;
-      fill(prover, badge(kind, word), " ", detail);
+      fill(prover, badge(kind, word), " ", detail, paused ? [" ", el("a", { href: "#/" }, "Browse precomputed offers")] : null);
     };
     paintProver();
     const timer = setInterval(() => (token === state.view ? paintProver() : clearInterval(timer)), 10000);

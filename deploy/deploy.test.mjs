@@ -13,6 +13,7 @@ import { createApp } from "../app/server/index.mjs";
 import { Pool } from "../app/server/pool.mjs";
 import { PROGRAMS } from "../app/server/visitor.mjs";
 import { loadKey, sign } from "../challenges/sign.mjs";
+import { chainRpc } from "../app/test/ui/chain-rpc.mjs";
 
 const exec = promisify(execFile);
 const repo = fileURLToPath(new URL("../", import.meta.url));
@@ -293,4 +294,83 @@ test("rehearse distinguishes the four states without leasing or spending", async
   state = "B";
   stock = 0;
   await assert.rejects(run("rehearse", [base], {}), /no unpaid stock offers/);
+});
+
+test("the browser rehearsal checks four states and never reaches a write or offer route", async (t) => {
+  const { cfg, dirs, maintainer } = await setup(t);
+  const { server, catalog } = await createApp(cfg);
+  const offerId = "chrono-1705-0000000000000000";
+  catalog.writeOffer(offerId, {
+    receipt: Buffer.from("fixture"),
+    invoice: "fixture",
+    meta: { challenge_id: "chrono-1705", payee: maintainer.pubkey },
+  });
+  const bytes = fs.readFileSync(path.join(dirs.challenges, "chrono-1705.json"));
+  const preimage = crypto.randomBytes(32).toString("hex");
+  const recorded = {
+    kind: "proofdesk-recorded-run/v1",
+    recorded_at: "2026-12-15T00:00:00Z",
+    source: "browser fixture",
+    challenge: { id: "chrono-1705", file_b64: bytes.toString("base64"), signature: sign(bytes, maintainer.key) },
+    offer: { offer_id: offerId, receipt_b64: Buffer.from("fixture").toString("base64"), invoice: "fixture" },
+    payment: { amount: "100000000", fee: "100000", settle_ms: 512, preimage,
+      payment_hash: crypto.createHash("sha256").update(Buffer.from(preimage, "hex")).digest("hex") },
+    replay: { old: { verdict: "fails" }, fixed: { verdict: "passes" } },
+  };
+  const chain = await listen(t, http.createServer(chainRpc));
+  let state = "A";
+  let videoType = "video/mp4";
+  let verifierStatus = 200;
+  const requests = [];
+  const fallbacks = await listen(t, http.createServer((req, res) => {
+    requests.push([req.method, req.url]);
+    if (req.url === "/demo.mp4") return res.writeHead(200, { "Content-Type": videoType }).end("fixture");
+    res.writeHead(verifierStatus, { "Content-Type": "application/zip" }).end("fixture");
+  }));
+  const base = await listen(t, http.createServer((req, res) => {
+    requests.push([req.method, req.url]);
+    const json = (body) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+    if (state === "D") return res.writeHead(502).end();
+    if (req.url === "/api/config") return json({
+      network: "testnet", researcherOnline: state !== "C", recordedRun: true, poolAvailable: 1,
+      ckbRpc: chain, wasmEntry: "/wasm/proofdesk_verify_wasm.js",
+    });
+    if (req.url === "/api/prover") return json({ configured: true, online: state === "A", waiting: 0, max_waiting: 10 });
+    if (req.url === "/api/recorded-run") return json(recorded);
+    server.emit("request", req, res);
+  }));
+  const journey = (expected, overrides = {}) => exec(process.execPath, ["test/e2e/states-journey.mjs"], {
+    cwd: path.join(repo, "app"), timeout: 35000,
+    env: { ...process.env, HOSTED_URL: base, EXPECT_STATE: expected, HOSTED_TIMEOUT_MS: "5000",
+      HOSTED_RESOLVE: "", FALLBACK_VIDEO_URL: fallbacks + "/demo.mp4", VERIFIER_URL: fallbacks + "/verify.zip",
+      ...overrides },
+  });
+  for (const [expected, check] of [
+    ["A", /PASS .*proof submission is enabled/i],
+    ["B", /PASS .*fresh proofs are paused/i],
+    ["C", /PASS .*recorded payment/i],
+    ["D", /PASS .*fallback verifier/i],
+  ]) {
+    state = expected;
+    const { stdout } = await journey(expected);
+    assert.match(stdout, check);
+    assert.doesNotMatch(stdout, /^FAIL /m);
+  }
+  await assert.rejects(journey("A"), (error) => error.code === 1 && /expected A.*observed D/i.test(error.stdout));
+  videoType = "text/html";
+  verifierStatus = 404;
+  await assert.rejects(journey("D"), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stdout, /^FAIL .*fallback video.*text\/html/im);
+    assert.match(error.stdout, /^FAIL .*fallback verifier.*404/im);
+    return true;
+  });
+  await assert.rejects(journey("D", { FALLBACK_VIDEO_URL: "", VERIFIER_URL: "" }), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stdout, /FALLBACK_VIDEO_URL is required/);
+    assert.match(error.stdout, /VERIFIER_URL is required/);
+    return true;
+  });
+  assert(requests.every(([method, route]) => method === "GET" &&
+    !/^\/api\/(?:offers|handoff|health|jobs|worker|admin)(?:\/|\?|$)/.test(route)));
 });

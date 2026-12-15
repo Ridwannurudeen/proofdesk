@@ -459,15 +459,23 @@ function closeEvidence(restoreFocus = true) {
 
 // ---------- screens ----------
 
-async function challengesScreen(token) {
-  show(el("p", { class: "muted" }, "Loading challenges…"));
-  const list = await getJson("/api/challenges");
+async function challengesScreen(token, list) {
+  if (!list) {
+    show(el("p", { class: "muted" }, "Loading challenges…"));
+    list = await getJson("/api/challenges");
+  }
   if (token !== state.view) return;
+  const ready = ["chrono-1705", "molecule-117"]
+    .map((id) => list.find((c) => c.id === id && c.offers_open > 0 && !purchases.blocking(store, id)))
+    .find(Boolean);
+  if (!ready) await sessionReady;
+  if (token !== state.view) return;
+  const paused = state.cfg?.researcherOnline === false;
   const cards = list.map((c) =>
     el(
       "li",
       { class: "card" },
-      el("h2", {}, el("a", { href: `#/c/${encodeURIComponent(c.id)}` }, c.challenge.title ?? c.id)),
+      el("h2", {}, paused ? c.challenge.title ?? c.id : el("a", { href: `#/c/${encodeURIComponent(c.id)}` }, c.challenge.title ?? c.id)),
       el("p", { class: "rule" }, c.challenge.rule),
       kv([
         ["repository", c.challenge.repo],
@@ -475,28 +483,26 @@ async function challengesScreen(token) {
         ["bounty", ckb(c.challenge.price_shannons)],
         ["offers waiting", String(c.offers_open)],
       ]),
-      el("p", { class: "buttons" }, el("a", { class: "button", href: `#/c/${encodeURIComponent(c.id)}` }, "Review the offer"), " ", el("a", { class: "button", href: `#/desk/${encodeURIComponent(c.id)}` }, "Prove it (researcher)")),
+      el("p", { class: "buttons" }, paused ? null : el("a", { class: "button", href: `#/c/${encodeURIComponent(c.id)}` }, "Review the offer"), " ", el("a", { class: "button", href: `#/desk/${encodeURIComponent(c.id)}` }, "Prove it (researcher)")),
     ),
   );
   const mine = myChallenges();
   const made = purchases.all(store).filter((r) => ["settled", "paid"].includes(r.state));
-  const ready = ["chrono-1705", "molecule-117"]
-    .map((id) => list.find((c) => c.id === id && c.offers_open > 0 && !purchases.blocking(store, id)))
-    .find(Boolean);
-  if (!ready) await sessionReady;
-  if (token !== state.view) return;
-  if (ready) setRole("maintainer", "You are the maintainer: review a sealed report");
+  if (paused) setRole(null, "You are a visitor: the payment desk is paused");
+  else if (ready) setRole("maintainer", "You are the maintainer: review a sealed report");
   show(
-    el("h1", {}, ready?.id === "chrono-1705" ? "A timestamp changes when it is saved." : ready ? ready.challenge.title : "Challenges"),
-    ready
+    el("h1", {}, paused || !ready ? "Challenges" : ready.id === "chrono-1705" ? "A timestamp changes when it is saved." : ready.challenge.title),
+    paused || !ready
       ? [
+          paused ? el("p", { class: "notice" }, "The payment desk is paused while the receiving node is offline.") : null,
+          state.cfg?.recordedRun ? el("p", { class: "buttons" }, el("a", { class: "button primary", href: "#/recorded" }, "See a recorded purchase")) : null,
+        ]
+      :
+        [
           el("p", { class: "lede" }, "A researcher proved that an input breaks the published rule. Check the proof before you decide. If you buy the report, the payment delivers the key that opens it."),
           el("p", { class: "buttons" }, el("a", { class: "button primary", href: `#/c/${encodeURIComponent(ready.id)}` }, `Review sealed report · ${shannonsToCkb(ready.challenge.price_shannons)} test CKB`)),
           el("p", { class: "small muted" }, "Testnet funds provided. No wallet required."),
-        ]
-      : state.cfg?.recordedRun
-        ? el("p", { class: "buttons" }, el("a", { class: "button primary", href: "#/recorded" }, "See a recorded purchase"))
-        : null,
+        ],
     el("p", { class: "lede" }, "Try a stock challenge based on a public historical bug, or play both roles with your own challenge. A verified proof shows the rule fails on the old revision. Buying the report delivers the key for a separate browser replay."),
     el(
       "section",
@@ -519,6 +525,11 @@ async function challengesScreen(token) {
     el("h2", {}, "Published challenges"),
     cards.length ? el("ol", { class: "cards" }, cards) : el("p", { class: "notice" }, "No challenges are published on this server yet."),
   );
+  // Keep the catalogue responsive while the receiver check is in flight.
+  if (!state.cfg) {
+    await sessionReady;
+    if (token === state.view && state.cfg?.researcherOnline === false) return challengesScreen(token, list);
+  }
 }
 
 function checklist(rows) {

@@ -10,12 +10,10 @@ The recorded offer must already be consumed. Put the fallback video,
 static verifier and download on independently hosted URLs and have both
 links open in another tab.
 
-From a second machine run `node deploy/rehearse.mjs "https://$SITE_HOST"`
-after each change. A–D are identified states, including D when the config
-request is unreachable from your probe. A nonzero exit means the responses
-are inconsistent or a required condition is missing. Stock counts come
-from the challenge listing. The probe leaves inventory alone. Check
-invoice expiry, signature, proof, and live routes in the browser.
+From a second machine run the matching Chrome command below after each
+change. Run the HTTP-only probe from the repository root with
+`node deploy/rehearse.mjs "https://$SITE_HOST"` to see which state the
+public API reports. A nonzero exit indicates a failed check.
 
 The reference layout uses shared Ubuntu 24.04 and nginx 1.24 with the
 site at `/etc/nginx/sites-available/proofdesk`. Each name has its own Let's
@@ -29,14 +27,24 @@ in every rehearsal. The GPU worker can poll the app over HTTPS and use
 its [restricted forward](README.md#gpu-worker-settings) to reach the hosted
 researcher's RPC while both PC copies stay offline.
 
-For the browser read check from `app/`, set `HOSTED_URL` to the approved
-site and run `node test/e2e/hosted-journey.mjs` in the default read mode.
-On a lossy connection, set `HOSTED_TIMEOUT_MS` to a positive duration in
-milliseconds. The page timeout defaults to 15000 ms. With the override set,
-the first-screen and first-decision checks warn at 3000 ms and fail at the
-configured limit.
+Run the browser rehearsal from `app/`, using the approved site hostname
+in `SITE_HOST`. Chrome uses the same lookup as `hosted-journey.mjs`.
+Set `PROOFDESK_CHROME` to the Chrome executable if it is installed outside
+the default locations. `HOSTED_TIMEOUT_MS` defaults to 15000.
+`HOSTED_RESOLVE` accepts comma-separated `hostname=IPv4` pairs for Chrome.
+Use public DNS for the independent fallback URLs.
+
+The browser rehearsal reads the catalogue, runs the public example locally
+at the desk and opens the recording in C. It leaves the proof submission
+control untouched and never visits an individual offer or claims a channel.
+The stock price and review link show what a visitor can see. Check invoice
+expiry and payment routing in the separate owner purchase rehearsal in A.
 
 ## A. App, hub, receiver and worker online
+
+```sh
+HOSTED_URL="https://$SITE_HOST" EXPECT_STATE=A node test/e2e/states-journey.mjs
+```
 
 1. On the host run `systemctl is-active proofdesk.service proofdesk-fiber-hub.service proofdesk-fiber-researcher.service`.
    Check for three active units. Start the GPU worker and forward as in
@@ -55,6 +63,10 @@ verified it, and the Testnet payment delivered the key that opened the report.�
 
 ## B. GPU worker off, stock inventory on sale
 
+```sh
+HOSTED_URL="https://$SITE_HOST" EXPECT_STATE=B node test/e2e/states-journey.mjs
+```
+
 1. Wait until the GPU worker is idle, then stop it using its supervisor
    and close its SSH forward. Leave the app and both Fiber units active.
    Wait at least 31 seconds after the last worker request. Expect
@@ -62,10 +74,10 @@ verified it, and the Testnet payment delivered the key that opened the report.�
    use a fresh browser and a rehearsal catalogue stocked with genuine
    stock offers. Existing visitor offers, if present, remain available
    to their own maintainers.
-2. Open `/#/desk/<stock-id>` and check for **Prover offline**. The desk
-   explains that new jobs wait for the worker. Return to `/#/`, choose
-   a stocked challenge and use **Review and pay**. Expect the same
-   proof, invoice, payment and replay screens as in A.
+2. The browser check opens the stock desk and looks for **Prover offline**,
+   the fresh proof pause, and **Browse precomputed offers**. The desk
+   still runs the public example locally. Jobs submitted by visitors wait
+   for the worker. The catalogue still shows the price and the review link.
 3. Keep the worker off for the next step or restart it and confirm its
    heartbeat. An active proof can also leave a gap between heartbeats.
 
@@ -74,16 +86,17 @@ genuine stock offers. Their invoices still settle on the hosted receiver.”
 
 ## C. Receiving node down, app and hub up
 
+```sh
+HOSTED_URL="https://$SITE_HOST" EXPECT_STATE=C node test/e2e/states-journey.mjs
+```
+
 1. Verify the recording first. Leave the app and hub running, then on
    the hosted Testnet rehearsal machine run
    `sudo systemctl stop proofdesk-fiber-researcher.service`.
    Expect **C: Receiving node unavailable** with the recording URL.
-2. From a fresh browser, open a stock offer and wait for its route
-   check. The sponsored **Pay … & open** button should be disabled.
-   Expect the no-payment-route message and **See a recorded run instead**
-   on a verified offer. A displayed invoice for an external node is
-   evidence only for this rehearsal. Do not copy it into a wallet.
-3. Open `/#/recorded` directly or use the recorded-run link. Expect
+2. From a fresh browser, check the catalogue for **The payment desk is
+   paused** and **See a recorded purchase**.
+3. Use that link to open `/#/recorded`. Expect
    **The payment, as recorded**, its timestamp and no Pay button.
    Check the proof and replay results where the browser can run them.
    If a check prevents a new replay, the page labels the earlier replay
@@ -98,6 +111,18 @@ earlier real Testnet purchase. The checks marked as running now are being
 run in this browser.”
 
 ## D. App down
+
+```sh
+HOSTED_URL="https://$SITE_HOST" EXPECT_STATE=D \
+  FALLBACK_VIDEO_URL="$VIDEO_URL" VERIFIER_URL="$BUNDLE_URL" \
+  node test/e2e/states-journey.mjs
+```
+
+Set `VIDEO_URL` to the direct video or stream URL and `BUNDLE_URL` to the
+direct bundle URL or standalone verifier page, on a host independent of the
+app. Use final URLs that return HTTP 200 without a redirect. The script
+checks the response status and media type for each URL. Playback and proof
+verification are the manual checks below.
 
 1. On the rehearsal host run `sudo systemctl stop proofdesk.service`.
    Leave nginx and both Fiber units up. From outside, expect the site

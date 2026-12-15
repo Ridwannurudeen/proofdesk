@@ -1,20 +1,14 @@
 import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
 import { RECORDING_KIND } from "../app/server/recording.mjs";
 import { PROGRAMS } from "../app/server/visitor.mjs";
 
-let base;
-try {
-  base = new URL(process.argv[2]);
+export function siteUrl(value) {
+  const base = new URL(value);
   const local = ["127.0.0.1", "localhost", "[::1]"].includes(base.hostname);
   assert(base.protocol === "https:" || (base.protocol === "http:" && local));
   assert(!base.username && !base.password && base.pathname === "/" && !base.search && !base.hash);
-} catch {
-  console.error("Usage: node deploy/rehearse.mjs https://<site-host> (HTTP is allowed on loopback for tests)");
-  process.exit(2);
-}
-
-function get(route) {
-  return fetch(new URL(route, base), { method: "GET", redirect: "manual", signal: AbortSignal.timeout(10000) });
+  return base;
 }
 
 async function json(response, route) {
@@ -23,15 +17,13 @@ async function json(response, route) {
   return response.json();
 }
 
-async function rehearse() {
-  let response;
-  try {
-    response = await get("/api/config");
-  } catch {
-    return "D: App unavailable from this probe. Open the independently hosted video and verification bundle.";
+export async function rehearse(base, get) {
+  const response = await get("/api/config");
+  if (!response) {
+    return { state: "D", detail: "App unavailable from this probe. Open the independently hosted video and verification bundle." };
   }
   if ([502, 503, 504].includes(response.status)) {
-    return `D: App unavailable (HTTP ${response.status}). Open the independently hosted video and verification bundle.`;
+    return { state: "D", detail: `App unavailable (HTTP ${response.status}). Open the independently hosted video and verification bundle.` };
   }
   const config = await json(response, "/api/config");
   assert(config?.network === "testnet", "/api/config: expected Testnet");
@@ -55,17 +47,35 @@ async function rehearse() {
   assert(config.recordedRun === recorded && (recorded || recording === null), "/api/recorded-run: response disagrees with config or is malformed");
   if (!config.researcherOnline) {
     assert(recorded, "receiving node unavailable and the recorded fallback is missing");
-    return `C: Receiving node unavailable. Open ${new URL("/#/recorded", base).href}.`;
+    return { state: "C", config, prover, detail: `Receiving node unavailable. Open ${new URL("/#/recorded", base).href}.` };
   }
   assert(stock > 0, "no unpaid stock offers listed");
   assert(config.poolAvailable > 0, "no funded browser channels available");
   const inventory = `${stock} unpaid stock offer(s) listed, ${config.poolAvailable} funded channel(s). Verify offer expiry and routing in the browser.`;
-  return prover.online ? `A: All online. ${inventory}` : `B: GPU worker offline or idle between check-ins. ${inventory}`;
+  return { state: prover.online ? "A" : "B", config, prover,
+    detail: `${prover.online ? "All online." : "GPU worker offline or idle between check-ins."} ${inventory}` };
 }
 
-try {
-  console.log(await rehearse());
-} catch (e) {
-  console.error(`Rehearsal gate failed: ${e.message}`);
-  process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  let base;
+  try {
+    base = siteUrl(process.argv[2]);
+  } catch {
+    console.error("Usage: node deploy/rehearse.mjs https://<site-host> (HTTP is allowed on loopback for tests)");
+    process.exit(2);
+  }
+  try {
+    const result = await rehearse(base, async (route) => {
+      try {
+        return await fetch(new URL(route, base), { redirect: "manual", signal: AbortSignal.timeout(10000) });
+      } catch (error) {
+        if (route === "/api/config") return null;
+        throw error;
+      }
+    });
+    console.log(`${result.state}: ${result.detail}`);
+  } catch (e) {
+    console.error(`Rehearsal gate failed: ${e.message}`);
+    process.exitCode = 1;
+  }
 }
