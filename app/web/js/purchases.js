@@ -80,5 +80,12 @@ export function update(storage, offerId, patch) {
   return next;
 }
 
+// A late channel observation can fill in the receipt without changing the purchase.
+export function recordBuyerChannel(storage, offerId, channelId) {
+  const rec = get(storage, offerId);
+  if (!rec || !["paid", "settled"].includes(rec.state) || rec.fiber?.channel_id || rec.buyer_channel?.id !== channelId) return;
+  storage.setItem(PREFIX + offerId, JSON.stringify({ ...rec, fiber: { ...rec.fiber, channel_id: channelId } }));
+}
+
 export const open = (storage) => all(storage).filter((r) => r.state === "intent" || r.state === "sent" || r.state === "paid");
 export const closedOfferIds = (storage) => all(storage).map((r) => r.offer_id);

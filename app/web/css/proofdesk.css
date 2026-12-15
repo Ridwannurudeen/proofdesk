@@ -163,6 +163,7 @@ button.link { border: none; background: none; padding: 0; text-decoration: under
 }
 .checkpanel.recorded { border-style: dashed; }
 .pay { border-top: 2px solid var(--ink); padding-top: 1rem; }
+.payment-progress { min-height: 3lh; }
 .tamper { margin-top: 1.5rem; font-size: 0.95rem; }
 
 .own-node { margin-top: 1.5rem; padding: 0.8rem 1.1rem; }

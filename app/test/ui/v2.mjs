@@ -17,6 +17,7 @@ import { createApp } from "../../server/index.mjs";
 import { canonicalBytes } from "../../server/visitor.mjs";
 import { findChrome } from "../../tools/lib.mjs";
 import { loadKey, sign } from "../../../challenges/sign.mjs";
+import { chainRpc } from "./chain-rpc.mjs";
 
 const repo = path.resolve(import.meta.dirname, "..", "..", "..");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "proofdesk-v2ui-"));
@@ -37,6 +38,7 @@ for (const id of ["molecule-117", "chrono-1705"]) {
 // registers (the real hub parses them in the full journey).
 const invoices = new Map();
 const hub = http.createServer(async (req, res) => {
+  if (req.url === "/ckb") return chainRpc(req, res);
   let b = "";
   for await (const c of req) b += c;
   const { method, params } = JSON.parse(b);
@@ -50,6 +52,7 @@ const cfg = loadConfig({
   ...process.env,
   PROOFDESK_HUB_WS: "/ip4/127.0.0.1/tcp/9/ws/p2p/QmPTGvCtz5KZnkMwHGEucCPNNFegy3tod3f7ug4FYkdYH5",
   PROOFDESK_HUB_RPC: `http://127.0.0.1:${hub.address().port}`,
+  PROOFDESK_CKB_RPC: `http://127.0.0.1:${hub.address().port}/ckb`,
   PROOFDESK_MAINTAINER_KEY_FILE: path.join(dirs.keys, "maintainer.key"),
   PROOFDESK_POOL_DIR: dirs.pool,
   PROOFDESK_CHALLENGES_DIR: dirs.challenges,

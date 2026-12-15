@@ -20,6 +20,7 @@ import path from "node:path";
 import { loadConfig } from "../../server/config.mjs";
 import { createApp } from "../../server/index.mjs";
 import { findChrome } from "../../tools/lib.mjs";
+import { chainRpc } from "./chain-rpc.mjs";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "proofdesk-ui-"));
 const dirs = Object.fromEntries(["challenges", "offers", "pool", "profile", "keys", "wasm-none"].map((d) => [d, path.join(root, d)]));
@@ -82,6 +83,7 @@ fs.writeFileSync(path.join(dirs.pool, "consumed.json"), JSON.stringify(["rec-1"]
 // Local stand-in for the hub's RPC (test only).
 const hubPubkey = "02" + "11".repeat(32);
 const fakeHub = http.createServer(async (req, res) => {
+  if (req.url === "/ckb") return chainRpc(req, res);
   let body = "";
   for await (const c of req) body += c;
   const { method, params } = JSON.parse(body);
@@ -102,6 +104,7 @@ const cfg = loadConfig({
   ...process.env,
   PROOFDESK_HUB_WS: `/ip4/127.0.0.1/tcp/${closedPort}/ws/p2p/QmPTGvCtz5KZnkMwHGEucCPNNFegy3tod3f7ug4FYkdYH5`,
   PROOFDESK_HUB_RPC: `http://127.0.0.1:${fakeHub.address().port}`,
+  PROOFDESK_CKB_RPC: `http://127.0.0.1:${fakeHub.address().port}/ckb`,
   PROOFDESK_OPERATOR_KEY_FILE: path.join(dirs.keys, "operator.key"),
   PROOFDESK_MAINTAINER_KEY_FILE: path.join(dirs.keys, "maintainer.key"),
   PROOFDESK_POOL_DIR: dirs.pool,

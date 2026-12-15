@@ -52,7 +52,7 @@ const seller = "03" + "33".repeat(32);
 const channel = "0x" + "44".repeat(32);
 const challengeIds = ["chrono-1705", "molecule-117"];
 
-async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds, balanceDelay = 0 } = {}) {
+async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds, balanceDelay = 0, pendingPolls = 0, failed = false } = {}) {
   const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -108,7 +108,8 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
       async sendPayment(invoice) {
         if (!this.funded) throw new Error("no funded channel");
         const { H, k } = invoices[invoice];
-        const p = { status: "Success", payment_preimage: ${badOpening} ? "!" : k, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" };
+        const p = { status: ${failed} ? "Failed" : "Success", payment_preimage: ${badOpening} ? "!" : k, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" };
+        this.polls = 0;
         localStorage.setItem("fixture.payment." + H, JSON.stringify(p));
         this.balanceReads = 0;
         const balance = (BigInt(localStorage.getItem("fixture.balance") ?? "1000000000") - 100000100n).toString();
@@ -117,9 +118,11 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
         return ${immediate} ? { payment_hash: H, status: "Success" } : { payment_hash: H };
       }
       async getPayment(hash) {
+        performance.mark("fixture-payment-poll");
         const payment = localStorage.getItem("fixture.payment." + hash.replace(/^0x/, ""));
         if (!payment) throw new Error("payment session not found");
         if (${immediate} && !localStorage.getItem("fixture.reconciliation")) throw new Error("status unavailable");
+        if (this.polls++ < ${pendingPolls}) return { status: "Inflight" };
         return JSON.parse(payment);
       }
     }
@@ -324,14 +327,20 @@ test("6. Two distinct payments show reuse of one observed channel and actual fee
   await shot(page, "sol7-fiber-receipt-phone");
 });
 
-test("6. The Fiber receipt waits for a delayed buyer channel balance", async (t) => {
+test("6. The report opens before a delayed buyer channel balance is verified", async (t) => {
   const { page, stats } = await fixture(t, { balanceDelay: 3 });
   await page.goto(origin + "/#/c/chrono-1705");
   await review(page);
   await pay(page).click();
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
   const buyerChannel = page.getByRole("region", { name: "Fiber receipt" }).getByText("Buyer channel", { exact: true }).locator("+ dd");
-  assert.equal(await buyerChannel.textContent(), channel);
+  assert.equal(await buyerChannel.textContent(), "Checking…");
+  await buyerChannel.getByText(channel, { exact: true }).waitFor();
+  const timing = await page.evaluate(() => window.__pdTimings);
+  assert.ok(timing.reportShown < timing.settlementDetailsDone, JSON.stringify(timing));
+  t.diagnostic(`After Success: report shown in ${Math.round(timing.reportShown - timing.paymentSuccess)} ms, buyer channel verified in ${Math.round(timing.settlementDetailsDone - timing.paymentSuccess)} ms`);
+  await page.reload();
+  await buyerChannel.getByText(channel, { exact: true }).waitFor();
   assert.equal(stats.handoffs, 1);
 });
 
@@ -340,11 +349,13 @@ test("6. A stale buyer channel balance times out and the Fiber receipt checks ag
   await page.goto(origin + "/#/c/chrono-1705");
   await review(page);
   await pay(page).click();
-  await page.getByRole("heading", { name: "Report opened" }).waitFor({ timeout: 11500 });
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
   const buyerChannel = page.getByRole("region", { name: "Fiber receipt" }).getByText("Buyer channel", { exact: true }).locator("+ dd");
-  assert.equal(await buyerChannel.textContent(), "Unavailable");
-  const elapsed = await page.evaluate(() => performance.now() - performance.getEntriesByName("fixture-payment-success")[0].startTime);
-  assert.ok(elapsed >= 9500 && elapsed <= 11500, `receipt opened after ${Math.round(elapsed)} ms`);
+  assert.equal(await buyerChannel.textContent(), "Checking…");
+  await buyerChannel.getByText("Unavailable", { exact: true }).waitFor({ timeout: 11500 });
+  const timing = await page.evaluate(() => window.__pdTimings);
+  assert.ok(timing.settlementDetailsDone - timing.paymentSuccess >= 9500, JSON.stringify(timing));
+  t.diagnostic(`After Success: report shown in ${Math.round(timing.reportShown - timing.paymentSuccess)} ms, buyer channel lookup timed out in ${Math.round(timing.settlementDetailsDone - timing.paymentSuccess)} ms`);
   await page.evaluate(() => {
     localStorage.setItem("fixture.balance", localStorage.getItem("fixture.settled-balance"));
     localStorage.removeItem("fixture.settled-balance");
@@ -353,6 +364,79 @@ test("6. A stale buyer channel balance times out and the Fiber receipt checks ag
   await buyerChannel.filter({ hasText: channel }).waitFor();
   assert.equal(await buyerChannel.textContent(), channel);
   assert.equal(stats.handoffs, 1);
+});
+
+test("6. Payment polling starts immediately, follows real progress and stops at success or failure", async (t) => {
+  for (const [width, failed] of [[375, false], [1280, true]]) {
+    const { page } = await fixture(t, { pendingPolls: 2, failed });
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(origin + "/#/c/chrono-1705");
+    await review(page);
+    await page.evaluate(() => {
+      const line = document.querySelector(".payment-progress");
+      window.fixtureProgress = [];
+      window.fixturePayHeight = document.querySelector(".pay").offsetHeight;
+      window.fixtureProgressLive = line.getAttribute("aria-live");
+      new MutationObserver(() => window.fixtureProgress.push({
+        text: line.textContent, height: document.querySelector(".pay")?.offsetHeight,
+      })).observe(line, { childList: true });
+    });
+    await pay(page).click();
+    if (process.env.PROOFDESK_UI_SHOTS) {
+      await page.locator(".payment-progress").filter({ hasText: "Waiting for the payment to settle" }).waitFor();
+      await shot(page, `sol17-payment-progress-${width}`);
+    }
+    if (failed) await page.getByRole("link", { name: "Get a fresh offer" }).waitFor();
+    else await page.getByRole("heading", { name: "Report opened" }).waitFor();
+    await page.waitForFunction(() => performance.now() - performance.getEntriesByName("fixture-payment-poll").at(-1).startTime >= 650);
+    const { timing, polls, progress, height, live } = await page.evaluate(() => ({
+      timing: window.__pdTimings,
+      polls: performance.getEntriesByName("fixture-payment-poll").map((mark) => mark.startTime),
+      progress: window.fixtureProgress,
+      height: window.fixturePayHeight,
+      live: window.fixtureProgressLive,
+    }));
+    assert.equal(live, "polite");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.equal(polls.length, 3);
+    assert.ok(polls[0] - timing.paymentSent < 150, JSON.stringify({ polls, timing }));
+    for (const [i, time] of polls.slice(1).entries()) assert.ok(time - polls[i] >= 225 && time - polls[i] < 650);
+    for (const words of ["Sending payment through your channel", "Waiting for the payment to settle"]) {
+      const stage = progress.find(({ text }) => text.includes(words));
+      assert.ok(stage, JSON.stringify(progress));
+      assert.equal(stage.height, height);
+    }
+    if (failed) {
+      assert.equal(timing.paymentSuccess, undefined);
+      assert.equal(timing.reportShown, undefined);
+    } else {
+      assert.ok(progress.some(({ text }) => text.includes("Payment settled")));
+      assert.ok(progress.some(({ text }) => text.includes("Opening the report")));
+      for (const stage of ["nodeStarted", "hubConnected", "channelReady", "offerChecksDone", "payPressed", "paymentSent", "paymentSuccess", "settlementDetailsDone", "reportDecrypted", "reportShown"]) {
+        assert.ok(Number.isFinite(timing[stage]), stage);
+      }
+    }
+  }
+});
+
+test("6. The report and fixed replay work while the server's settlement response is pending", async (t) => {
+  const { page } = await fixture(t);
+  const { promise, resolve } = Promise.withResolvers();
+  await page.route("**/api/offers/*/settled", async (route) => {
+    await promise;
+    await route.fallback();
+  });
+  try {
+    await page.goto(origin + "/#/c/chrono-1705");
+    await review(page);
+    await pay(page).click();
+    await page.getByRole("heading", { name: "Report opened" }).waitFor();
+    await page.getByRole("button", { name: "Replay on the fixed revision" }).click();
+    await page.getByText("Rule holds", { exact: true }).waitFor();
+  } finally {
+    resolve();
+  }
+  await page.getByText("fixed_rev", { exact: true }).waitFor({ state: "attached" });
 });
 
 test("6. The static verifier accepts genuine public files and rejects altered or mismatched files", async (t) => {

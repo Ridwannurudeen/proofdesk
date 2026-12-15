@@ -47,7 +47,8 @@ function isChainRead(request, appOrigin) {
   }
 }
 
-async function step(name, run, page) {
+async function step(name, run, page, purchase = false) {
+  const previousPay = purchase ? await page.evaluate(() => window.__pdTimings?.payPressed) : undefined;
   const start = performance.now();
   try {
     const detail = await run();
@@ -64,6 +65,18 @@ async function step(name, run, page) {
       for (const [label, value] of rows) console.log(`  ${label}: ${value}`);
     }
     throw new Error(`${name} (${Math.round(performance.now() - start)} ms) ${error.message}`, { cause: error });
+  } finally {
+    if (purchase) {
+      const timing = await page.evaluate(() => window.__pdTimings).catch(() => null);
+      if (timing?.payPressed != null && timing.payPressed !== previousPay) {
+        console.table(Object.entries(timing).filter(([, ms]) => Number.isFinite(ms))
+          .sort(([, a], [, b]) => a - b).map(([stage, ms]) => ({
+            stage, "ms from navigation": Math.round(ms), "ms from Pay": Math.round(ms - timing.payPressed),
+          })));
+      } else {
+        console.log("  No purchase timing marks for this step");
+      }
+    }
   }
 }
 
@@ -241,6 +254,7 @@ async function buyReport(page) {
   const receipt = page.getByRole("region", { name: "Fiber receipt", exact: true });
   assert.match(await field(receipt, "Payment"), /^Settled according to this browser's Fiber node$/);
   assert.equal(await field(receipt, "Payment key matches"), "Yes");
+  await receipt.getByText("Checking…", { exact: true }).waitFor({ state: "hidden", timeout: 12500 });
   return receipt;
 }
 
@@ -312,7 +326,7 @@ async function buyJourney(page, origin, config, handoffs) {
     assert.match(firstHash, /^[a-f\d]{64}$/i);
     assert.match(channel, /^(?:0x)?[a-f\d]{64}$/i);
     assert.equal(handoffs.length, 1, "the browser must claim exactly one pooled channel");
-  }, page);
+  }, page, true);
   await step("Chrono replay fails on the old revision and passes on the fixed revision", async () => {
     await page.getByText("Failure reproduced", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Replay on the fixed revision", exact: true }).click();
@@ -335,7 +349,7 @@ async function buyJourney(page, origin, config, handoffs) {
     assert.equal(await payments.count(), 2);
     assert.match(await payments.filter({ hasText: chrono }).textContent(), new RegExp(firstHash));
     assert.match(await payments.filter({ hasText: molecule }).textContent(), new RegExp(secondHash));
-  }, page);
+  }, page, true);
 }
 
 async function visitorJourney(page, origin, handoffs) {
@@ -390,7 +404,7 @@ async function visitorJourney(page, origin, handoffs) {
     await page.getByText("Failure reproduced", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Replay on the fixed revision", exact: true }).click();
     await page.getByText("Rule holds", { exact: true }).waitFor();
-  }, page);
+  }, page, true);
 }
 
 async function main() {

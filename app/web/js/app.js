@@ -13,13 +13,14 @@ import { downloadKit } from "./kit.js";
 import { regressionTest } from "./regression.js";
 
 const store = window.localStorage;
-const FAST_POLL_MS = 250;
-const FAST_POLL_FOR_MS = 90000;
-const SLOW_POLL_MS = 3000;
+const PAYMENT_POLL_MS = 250;
+const SLOW_PAYMENT_AFTER_MS = 90000;
+const SLOW_PAYMENT_POLL_MS = 500;
 const CHANNEL_POLL_MS = 500;
 const CHANNEL_POLL_FOR_MS = 10000;
 let sessionReady;
 let nodeModule;
+let timings = window.__pdTimings = {};
 
 const state = {
   cfg: null,
@@ -66,6 +67,10 @@ function show(...children) {
 const ckb = (shannons) => `${shannonsToCkb(shannons)} CKB`;
 const offerHref = (challengeId, offerId) => `#/o/${encodeURIComponent(challengeId)}/${encodeURIComponent(offerId)}`;
 
+function mark(stage, target = timings) {
+  target[stage] = performance.mark(`proofdesk-${stage}`).startTime;
+}
+
 // ---------- node ----------
 
 function scratchKeys() {
@@ -81,36 +86,45 @@ async function startNode() {
   await node.start(keys ? { keys, prefix: `/scratch-${keys.fiber.slice(0, 8)}` } : {});
   state.scratch = keys !== null;
   state.node = node;
+  if (timings.nodeStarted == null) mark("nodeStarted");
   return node;
 }
 
-async function connectChannel(node) {
+async function connectChannel(node, target = timings) {
   setNodeStatus("pending", "Connecting to the Proofdesk hub…");
   await node.connectHub();
+  mark("hubConnected", target);
   setNodeStatus("pending", "Checking your channel and the route to the researcher…");
   const s = await node.waitUsable();
   state.usable = true;
   state.spendable = s.spendable;
+  mark("channelReady", target);
 }
 
-function claimChannel() {
+function claimChannel(ctx) {
   if (state.funding) return state.funding;
   state.funding = (async () => {
     setNodeStatus("pending", "Getting you a pre-opened payment channel…");
     try {
       if (!nodeModule.hasNodeState()) {
         const { dump } = await getJson("/api/handoff", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+        mark("channelClaimed", ctx.timings);
         await importState(dump);
+        mark("channelImported", ctx.timings);
       }
       const scratch = state.node;
       state.nodeStarted = (async () => {
-        if (scratch) await scratch.stop();
+        if (scratch) {
+          await scratch.stop();
+          mark("scratchStopped", ctx.timings);
+        }
         state.node = null;
         return startNode();
       })();
       const node = await state.nodeStarted;
+      mark("fundedNodeStarted", ctx.timings);
       try {
-        await connectChannel(node);
+        await connectChannel(node, ctx.timings);
       } finally {
         watchNode(node);
       }
@@ -193,7 +207,8 @@ async function localAlteredInvoice(priceShannons) {
 // paid report still opens after the challenge expires and the server removes it, and nothing
 // the server sends later can change what was paid for.
 async function loadOffer(challengeId, { offerId = null, variant = "genuine" } = {}) {
-  const snap = offerId ? purchases.snapshot(store, offerId) : null;
+  const purchase = offerId ? purchases.get(store, offerId) : null;
+  const snap = purchase?.snapshot;
   let challengeBytes;
   let challengeSig;
   let offer;
@@ -203,10 +218,10 @@ async function loadOffer(challengeId, { offerId = null, variant = "genuine" } = 
     challengeSig = snap.signature;
     offer = snap.offer;
   } else {
-    const res = await fetch(`/api/challenges/${encodeURIComponent(challengeId)}/file`);
+    const challengeUrl = `/api/challenges/${encodeURIComponent(challengeId)}`;
+    const [res, sigRes] = await Promise.all([fetch(`${challengeUrl}/file`), fetch(`${challengeUrl}/signature`)]);
     if (!res.ok) throw new Error(res.status === 404 ? "this challenge does not exist, or has expired" : "unknown challenge");
     challengeBytes = new Uint8Array(await res.arrayBuffer());
-    const sigRes = await fetch(`/api/challenges/${encodeURIComponent(challengeId)}/signature`);
     challengeSig = sigRes.ok ? (await sigRes.text()).trim() : null;
     if (offerId) offer = await getJson(`/api/offers/${encodeURIComponent(offerId)}`);
     else {
@@ -217,8 +232,10 @@ async function loadOffer(challengeId, { offerId = null, variant = "genuine" } = 
     }
   }
   const challenge = JSON.parse(new TextDecoder().decode(challengeBytes));
-  const challengeSha256 = await sha256Hex(challengeBytes);
   if (offer.meta.challenge_id !== challengeId) throw new Error("offer is for a different challenge");
+  // The route dry run is independent of the cryptographic and invoice checks.
+  const route = variant === "genuine" && !purchase ? routeHealth(offer.offer_id) : null;
+  const challengeSha256 = await sha256Hex(challengeBytes);
 
   let receipt = fromBase64(offer.receipt_b64);
   const originalReceiptSha256 = await sha256Hex(receipt);
@@ -259,9 +276,6 @@ async function loadOffer(challengeId, { offerId = null, variant = "genuine" } = 
   } catch (e) {
     rows.push({ id: "invoice", label: "Invoice can be read", ok: false, detail: e.message });
   }
-  // Can the hub carry this price to the researcher right now? (A dry run on the hub; this
-  // is not a buyer check, it decides whether paying from this page can work.)
-  const route = variant === "genuine" ? await routeHealth(offer.offer_id) : null;
   return {
     challengeId,
     challenge,
@@ -278,7 +292,7 @@ async function loadOffer(challengeId, { offerId = null, variant = "genuine" } = 
     journal,
     journalJson,
     rows,
-    route,
+    route: await route,
     variant,
     alteration,
     passed: allPass(rows),
@@ -479,6 +493,7 @@ function sealedDoc(ctx, { opening = false } = {}) {
 }
 
 async function purchaseScreen(token, challengeId, opts) {
+  const loadedAt = performance.now();
   show(el("p", { class: "muted" }, "Checking the offer in your browser…"));
   let ctx;
   try {
@@ -494,14 +509,25 @@ async function purchaseScreen(token, challengeId, opts) {
   }
   if (token !== state.view) return;
   const rec = purchases.get(store, ctx.offer.offer_id);
+  if (ctx.variant === "genuine") {
+    timings.offerLoadStarted = loadedAt;
+    mark("offerChecksDone");
+  }
   if (rec?.state === "settled" && ctx.variant === "genuine") return reportScreen(token, ctx, rec);
 
   const genuine = ctx.variant === "genuine";
   const original = offerHref(challengeId, ctx.offer.offer_id);
-  const payBox = el("div", { class: "pay" });
+  const actions = el("div");
+  const progress = el("p", { class: "payment-progress muted small", role: "status", "aria-live": "polite", "aria-atomic": "true" });
+  const payBox = el("div", { class: "pay" }, actions, progress);
   const paintPay = () => {
     const current = purchases.get(store, ctx.offer.offer_id);
-    fill(payBox, payControls(ctx, current, token));
+    const { controls, words, fallback } = payControls(ctx, current, token);
+    fill(actions, controls);
+    if (progress.textContent !== words) progress.textContent = words;
+    progress.hidden = !words;
+    payBox.querySelector(".payment-fallback")?.remove();
+    if (fallback) payBox.append(fallback);
   };
   paintPay();
   ctx.repaint = paintPay;
@@ -554,27 +580,29 @@ async function purchaseScreen(token, challengeId, opts) {
 }
 
 function payControls(ctx, rec, token) {
-  if (rec) return progressView(ctx, rec);
   const price = BigInt(String(ctx.challenge.price_shannons));
+  const busy = rec && (["intent", "sent", "settled"].includes(rec.state) || ctx.paymentStage === "success");
+  if (rec && !busy) return { controls: progressView(ctx, rec), words: "" };
   let reason = null;
-  if (ctx.payRefused) reason = `Not paid, no money moved: ${ctx.payRefused}. Reload the page to check the offer again.`;
+  if (rec?.state === "settled" || ctx.paymentStage === "opening") reason = "Opening the report with the revealed key…";
+  else if (ctx.paymentStage === "success") reason = "Payment settled. Checking the revealed key…";
+  else if (rec?.state === "sent") reason = rec.slow ? "Still waiting for settlement. This page resumes checking after reload. It will never send the payment again." : "Payment sent. Waiting for the payment to settle…";
+  else if (rec?.state === "intent") reason = ctx.paying && !rec.send_error && ctx.paymentStage !== "checking" ? "Sending payment through your channel…" : "Checking whether your payment was sent…";
+  else if (ctx.payRefused) reason = `Not paid, no money moved: ${ctx.payRefused}. Reload the page to check the offer again.`;
   else if (state.funding) reason = "Getting your payment channel ready…";
   else if (ctx.paying) reason = "Checking the offer again before paying…";
   else if (!ctx.passed) reason = "A check failed. Paying is disabled for this offer.";
   else if (routeReason(ctx.route, price)) reason = routeReason(ctx.route, price);
   else if (!state.scratch && !state.usable) reason = "Waiting for your payment channel to be ready…";
   else if (!state.scratch && state.spendable < price + maxFeeFor(price)) reason = `Your channel has ${ckb(state.spendable)}, not enough for this bounty plus routing fee.`;
-  const button = el("button", { type: "button", class: "primary", disabled: reason != null, onclick: () => pay(ctx, token) }, `Pay ${ckb(price)} & open`);
-  const recorded = (reason || ctx.channelError) && ctx.passed && state.cfg?.recordedRun ? el("p", { class: "small" }, el("a", { href: "#/recorded" }, "See a recorded run instead"), " (a recording of an earlier real purchase, clearly marked; nothing is paid).") : null;
-  return [button, el("p", { class: "muted small", role: "status" }, reason ?? ctx.channelError ?? (state.scratch ? "Testnet funds provided. Your payment channel is claimed when you click Pay." : "One payment, routed through the Proofdesk hub to the researcher. It is sent once and never repeated.")), recorded];
+  const button = !rec || ctx.paying ? el("button", { type: "button", class: "primary", disabled: reason != null, onclick: () => pay(ctx, token) }, `Pay ${ckb(price)} & open`) : null;
+  const fallback = !rec && !ctx.paying && (reason || ctx.channelError) && ctx.passed && state.cfg?.recordedRun ? el("p", { class: "payment-fallback small" }, el("a", { href: "#/recorded" }, "See a recorded run instead"), " (a recording of an earlier real purchase, clearly marked; nothing is paid).") : null;
+  return { controls: button, words: reason ?? ctx.channelError ?? (state.scratch ? "Testnet funds provided. Your payment channel is claimed when you click Pay." : "One payment, routed through the Proofdesk hub to the researcher. It is sent once and never repeated."), fallback };
 }
 
 function progressView(ctx, rec) {
   const words = {
-    intent: ["pending", "Sending the payment…"],
-    sent: ["pending", rec.slow ? "The payment is still pending. This page keeps checking and resumes after reload. It will never send the payment again." : "Payment sent. Waiting for it to settle…"],
     paid: ["ok", `Your node reported a successful payment. ${rec.opening_error} Keep this purchase to check its status. No second payment will be sent.`],
-    settled: ["ok", "Paid. Opening the report…"],
     failed: ["fail", `The purchase could not be completed. ${rec.error ?? "Reason unknown"}. This offer stays closed in this browser.`],
     lost: ["fail", "This tab closed before the payment was sent, and your node has no record of it. No money moved. This offer stays closed in this browser; get a fresh offer."],
   }[rec.state];
@@ -689,35 +717,62 @@ async function findBuyerChannel({ id, balance: before, amount }, fee, poll = fal
   }
 }
 
-async function settlementDetails(rec, payment) {
+function settlementDetails(rec, payment) {
   const fee = rpcQuantity(payment.fee);
   const created = rpcQuantity(payment.created_at);
   const updated = rpcQuantity(payment.last_updated_at);
   const elapsed = created != null && updated != null && updated >= created ? updated - created : null;
-  let channel = rec.fiber?.channel_id ?? null;
-  const expectedFee = fee ?? rpcQuantity(rec.fiber?.fee);
-  if (!channel && rec.buyer_channel && expectedFee != null) {
-    const check = findBuyerChannel(rec.buyer_channel, expectedFee, true);
-    state.receiptChannels.set(rec.offer_id, check);
-    channel = await check;
-  }
   return {
     fee: fee?.toString() ?? rec.fiber?.fee ?? null,
     settle_ms: elapsed?.toString() ?? rec.fiber?.settle_ms ?? null,
-    channel_id: channel,
+    channel_id: rec.fiber?.channel_id ?? null,
   };
 }
 
-async function recordSuccess(rec, payment) {
+function lookupReceiptChannel(rec, poll, target) {
+  const fee = rpcQuantity(rec.fiber?.fee);
+  if (rec.buyer_channel && !rec.fiber?.channel_id && fee != null && state.node && !state.scratch) {
+    if (!state.receiptChannels.has(rec.offer_id)) {
+      state.receiptChannels.set(rec.offer_id, findBuyerChannel(rec.buyer_channel, fee, poll).then((channel) => {
+        try {
+          if (channel) purchases.recordBuyerChannel(store, rec.offer_id, channel);
+        } catch {
+          return undefined;
+        } finally {
+          if (target) mark("settlementDetailsDone", target);
+        }
+        return channel;
+      }));
+    }
+    return state.receiptChannels.get(rec.offer_id);
+  }
+}
+
+async function recordSuccess(rec, payment, ctx, token, target = timings) {
   // Success is durable even if the tab closes while checking the returned key or channel.
-  purchases.update(store, rec.offer_id, { state: "paid", opening_error: "We could not verify the opening value." });
+  rec = purchases.get(store, rec.offer_id);
+  if (rec.state !== "settled") {
+    if (target.paymentSuccess == null) mark("paymentSuccess", target);
+    if (ctx) {
+      ctx.paymentStage = "success";
+      if (token === state.view) ctx.repaint();
+    }
+    rec = purchases.update(store, rec.offer_id, { state: "paid", opening_error: "We could not verify the opening value.", fiber: settlementDetails(rec, payment) });
+  }
+  if (!lookupReceiptChannel(rec, true, target)) mark("settlementDetailsDone", target);
   const k = strip0x(payment.payment_preimage);
-  const valid = /^[0-9a-f]{64}$/.test(k) && (await sha256Hex(unhex(k))) === rec.payment_hash;
-  const fiber = await settlementDetails(rec, payment);
-  const updated = purchases.update(store, rec.offer_id, valid ? { state: "settled", fiber, preimage: k, opening_error: null } : { fiber });
+  const kHash = /^[0-9a-f]{64}$/.test(k) ? await sha256Hex(unhex(k)) : null;
+  const valid = kHash != null && kHash === rec.payment_hash;
+  const updated = valid ? purchases.update(store, rec.offer_id, { state: "settled", preimage: k, opening_error: null }) : rec;
+  if (ctx) ctx.paymentStage = updated.state === "settled" ? "opening" : null;
   if (updated.state === "settled") {
     const href = offerHref(rec.challenge_id, rec.offer_id);
-    if (location.hash === `#/c/${encodeURIComponent(rec.challenge_id)}` || location.hash === href) go(href);
+    if (ctx && token === state.view) {
+      ctx.repaint();
+      state.repaintPay = null;
+      closeEvidence(false);
+      await reportScreen(token, ctx, updated, updated.preimage === k ? kHash : undefined);
+    } else if (location.hash === `#/c/${encodeURIComponent(rec.challenge_id)}` || location.hash === href) go(href);
   }
   return updated.state;
 }
@@ -744,11 +799,17 @@ async function pay(ctx, token = state.view) {
   // moved to another screen in the meantime.
   ctx.paying = true;
   ctx.channelError = null;
+  const { nodeStarted, hubConnected, channelReady, offerLoadStarted, offerChecksDone } = timings;
+  ctx.timings = timings = window.__pdTimings = Object.fromEntries(
+    Object.entries({ nodeStarted, hubConnected, channelReady, offerLoadStarted, offerChecksDone }).filter(([, value]) => value != null),
+  );
+  mark("payPressed");
   ctx.repaint();
   let again = await recheck(ctx);
+  mark("checksRepeated", ctx.timings);
   if (again.ok && token === state.view && state.scratch) {
     try {
-      const funding = claimChannel();
+      const funding = claimChannel(ctx);
       ctx.repaint();
       await funding;
     } catch (e) {
@@ -757,7 +818,10 @@ async function pay(ctx, token = state.view) {
       if (token === state.view) ctx.repaint();
       return;
     }
-    if (token === state.view) again = await recheck(ctx);
+    if (token === state.view) {
+      again = await recheck(ctx);
+      mark("fundedChecksDone", ctx.timings);
+    }
   }
   if (token !== state.view) {
     ctx.paying = false;
@@ -776,6 +840,7 @@ async function pay(ctx, token = state.view) {
     return;
   }
   const channels = await state.node.hubChannels().catch(() => []);
+  mark("buyerBalanceRead", ctx.timings);
   if (token !== state.view) {
     ctx.paying = false;
     return;
@@ -798,46 +863,61 @@ async function pay(ctx, token = state.view) {
   history.replaceState(null, "", offerHref(ctx.challengeId, ctx.offer.offer_id));
   ctx.repaint();
   let sent;
+  mark("sendingPayment", ctx.timings);
   try {
     const result = await state.node.sendPayment(ctx.invoice, maxFeeFor(price));
     if (strip0x(result.payment_hash) !== ctx.fields.paymentHash) throw new Error("the node returned a different payment hash");
+    mark("paymentSent", ctx.timings);
     sent = result;
   } catch (e) {
     // Did the node start a payment anyway? Only an explicit not-found means it did not.
+    ctx.paymentStage = "checking";
+    if (token === state.view) ctx.repaint();
     const p = await probe(ctx.fields.paymentHash);
-    if (p.payment?.status === "Success") sent = p.payment;
-    else if (p.known === "found") purchases.update(store, rec.offer_id, { state: "sent" });
-    else if (p.known === "missing") purchases.update(store, rec.offer_id, { state: "failed", error: `the node refused to send it (${e.message})` });
+    if (p.known === "found") {
+      mark("paymentSent", ctx.timings);
+      sent = p.payment;
+    } else if (p.known === "missing") purchases.update(store, rec.offer_id, { state: "failed", error: `the node refused to send it (${e.message})` });
     else purchases.update(store, rec.offer_id, { send_error: e.message }); // stays "intent"; follow() resolves it
   }
   if (sent?.status === "Success") {
-    if (await recordSuccess(rec, sent) === "paid") {
+    if (await recordSuccess(rec, sent, ctx, token, ctx.timings) === "paid") {
       if (token === state.view) ctx.repaint();
-      await follow(rec.offer_id, () => token === state.view && ctx.repaint(), { reconcile: true });
+      await follow(rec.offer_id, () => token === state.view && ctx.repaint(), { reconcile: true, ctx, token });
     }
+    return;
+  }
+  if (sent?.status === "Failed") {
+    purchases.update(store, rec.offer_id, { state: "failed", error: sent.failed_error ?? "payment failed" });
+    if (token === state.view) ctx.repaint();
     return;
   }
   if (sent) purchases.update(store, rec.offer_id, { state: "sent" });
   if (token === state.view) ctx.repaint();
-  await follow(rec.offer_id, () => token === state.view && ctx.repaint());
+  await follow(rec.offer_id, () => token === state.view && ctx.repaint(), { ctx, token });
 }
 
 // Poll one purchase until it settles or fails. Never sends anything. A status error leaves
 // it pending; only the node's explicit answer (Success, Failed, not found) moves it.
-async function follow(offerId, onChange, { reconcile = false } = {}) {
+async function follow(offerId, onChange, { reconcile = false, ctx, token } = {}) {
   if (state.polling.has(offerId)) return;
   state.polling.add(offerId);
   try {
-    const t0 = Date.now();
+    const t0 = performance.now();
     for (;;) {
       const rec = purchases.get(store, offerId);
       if (!rec || !(rec.state === "sent" || rec.state === "intent" || (rec.state === "paid" && reconcile))) break;
       const p = await probe(rec.payment_hash);
+      if (ctx && p.known === "found" && ctx.timings.paymentSent == null) mark("paymentSent", ctx.timings);
       if (p.payment?.status === "Success") {
-        if (await recordSuccess(rec, p.payment) === "paid") onChange();
+        if (await recordSuccess(rec, p.payment, ctx, token, ctx?.timings) === "paid") onChange();
         break;
       } else if (rec.state === "paid") {
         // A failed or missing status lookup cannot undo a previously observed Success.
+        onChange();
+        break;
+      } else if (p.payment?.status === "Failed") {
+        purchases.update(store, offerId, { state: "failed", error: p.payment.failed_error ?? "payment failed" });
         onChange();
         break;
       } else if (rec.state === "intent") {
@@ -845,20 +925,15 @@ async function follow(offerId, onChange, { reconcile = false } = {}) {
         else if (p.known === "missing") {
           purchases.update(store, offerId, rec.send_error ? { state: "failed", error: `the node refused to send it (${rec.send_error})` } : { state: "lost" });
         }
-        if (p.known !== "unknown") {
-          onChange();
-          continue;
-        }
-      } else if (p.payment?.status === "Failed") {
-        purchases.update(store, offerId, { state: "failed", error: p.payment.failed_error ?? "payment failed" });
-        onChange();
-        break;
+        if (p.known !== "unknown") onChange();
+        if (p.known === "missing") break;
       }
-      if (Date.now() - t0 > FAST_POLL_FOR_MS && !rec.slow) {
+      const slow = performance.now() - t0 >= SLOW_PAYMENT_AFTER_MS;
+      if (slow && !rec.slow) {
         purchases.update(store, offerId, { slow: true });
         onChange();
       }
-      await sleep(Date.now() - t0 > FAST_POLL_FOR_MS ? SLOW_POLL_MS : FAST_POLL_MS);
+      await sleep(slow ? SLOW_PAYMENT_POLL_MS : PAYMENT_POLL_MS);
     }
   } finally {
     state.polling.delete(offerId);
@@ -876,7 +951,20 @@ async function resumePurchases() {
 function fiberReceipt(ctx, rec, opened, hashMatched = opened) {
   if (rec.route !== "browser") return null;
   const { channel_id: channel, fee, settle_ms: ms } = rec.fiber ?? {};
-  const onChannel = channel ? purchases.all(store).filter((r) => (r.offer_id === rec.offer_id || r.fiber?.channel_id === channel) && (r.state === "paid" || r.state === "settled")) : [];
+  const check = lookupReceiptChannel(rec, false);
+  const history = el("div");
+  const showHistory = (id) => {
+    const onChannel = purchases.all(store).filter((r) => (r.offer_id === rec.offer_id || r.fiber?.channel_id === id) && (r.state === "paid" || r.state === "settled"));
+    if (onChannel.length > 1) fill(history,
+      el("p", { class: "verdict ok" }, `${onChannel.length} payments through the same channel`),
+      el("ul", { class: "plain" }, onChannel.map((r) => el("li", {},
+        el("a", { href: offerHref(r.challenge_id, r.offer_id) }, r.challenge_id), " ",
+        el("span", { class: "mono wrap-value" }, r.payment_hash),
+      ))),
+    );
+  };
+  if (channel) showHistory(channel);
+  const channelValue = el("span", { "aria-live": "polite" }, channel ?? (check ? "Checking…" : "Unavailable"));
   const next = ["chrono-1705", "molecule-117"].find((id) => id !== ctx.challengeId && !purchases.blocking(store, id));
   const receipt = el("section", { class: "checkpanel fiber-receipt", "aria-label": "Fiber receipt" },
     el("h2", {}, "Fiber receipt"),
@@ -888,32 +976,19 @@ function fiberReceipt(ctx, rec, opened, hashMatched = opened) {
       ["Report", opened ? "Opened in this browser" : "Opening could not be verified"],
       ["Payment hash", rec.payment_hash],
       ["Payment key matches", hashMatched ? "Yes" : "Unverified"],
-      ["Buyer channel", channel ?? "Unavailable"],
+      ["Buyer channel", channelValue],
     ]),
-    onChannel.length > 1
-      ? [el("p", { class: "verdict ok" }, `${onChannel.length} payments through the same channel`),
-          el("ul", { class: "plain" }, onChannel.map((r) => el("li", {},
-            el("a", { href: offerHref(r.challenge_id, r.offer_id) }, r.challenge_id), " ",
-            el("span", { class: "mono wrap-value" }, r.payment_hash),
-          )))]
-      : null,
+    history,
     opened ? el("a", { class: "button", href: next ? `#/c/${encodeURIComponent(next)}` : "#/" }, "Review another challenge") : null,
   );
-  const storedFee = rpcQuantity(fee);
-  if (!channel && rec.buyer_channel && storedFee != null && state.node && !state.scratch) {
-    if (!state.receiptChannels.has(rec.offer_id)) {
-      state.receiptChannels.set(rec.offer_id, findBuyerChannel(rec.buyer_channel, storedFee));
-    }
-    state.receiptChannels.get(rec.offer_id).then((id) => {
-      if (id && receipt.isConnected) {
-        receipt.replaceWith(fiberReceipt(ctx, { ...rec, fiber: { ...rec.fiber, channel_id: id } }, opened, hashMatched));
-      }
-    });
-  }
+  check?.then((id) => {
+    channelValue.textContent = id === undefined ? "Could not save channel details" : id ?? "Unavailable";
+    if (id && receipt.isConnected) showHistory(id);
+  });
   return receipt;
 }
 
-function keepDownloads({ challengeId, challengeBytes, challengeSig, offerId, oldRev, fixedRev, inputBytes }) {
+function keepDownloads({ challengeId, challengeBytes, challengeSig, offerId, oldRev, fixDetails, inputBytes }) {
   const msg = el("p", { class: "small muted", role: "status" });
   let rustTest = null;
   try {
@@ -938,13 +1013,13 @@ function keepDownloads({ challengeId, challengeBytes, challengeSig, offerId, old
             "button",
             {
               type: "button",
-              onclick: () =>
+              onclick: async () =>
                 downloadKit({
                   challengeFile: challengeBytes,
                   signatureHex: challengeSig,
                   challengeId,
                   oldRev,
-                  fixedRev,
+                  fixedRev: (await fixDetails)?.fix?.fixed_rev,
                   inputBytes,
                   wasmEntry: state.cfg.wasmEntry,
                   filename: `${challengeId}-replay-kit-${offerId}.zip`,
@@ -965,20 +1040,15 @@ function keepDownloads({ challengeId, challengeBytes, challengeSig, offerId, old
 
 // ---------- the opened report ----------
 
-async function reportScreen(token, ctx, rec) {
+async function reportScreen(token, ctx, rec, verifiedHash) {
+  const target = ctx.timings ?? timings;
   const k = rec.preimage;
-  const kHash = typeof k === "string" && /^[0-9a-f]{64}$/.test(k) ? await sha256Hex(unhex(k)) : null;
+  const kHash = verifiedHash ?? (typeof k === "string" && /^[0-9a-f]{64}$/.test(k) ? await sha256Hex(unhex(k)) : null);
   const hashOk = kHash != null && kHash === strip0x(ctx.journal?.H);
   const opened = hashOk && ctx.journal ? openReport(ctx.journalJson, k, ctx.buyer.privkey) : { error: hashOk ? "no verified journal" : "the key does not hash to H" };
-  let fix = null;
-  let fixError = null;
-  if (hashOk) {
-    try {
-      fix = (await getJson(`/api/offers/${encodeURIComponent(ctx.offer.offer_id)}/settled`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ preimage: k }) })).fix;
-    } catch (e) {
-      fixError = e.message;
-    }
-  }
+  if (!opened.error) mark("reportDecrypted", target);
+  const fixDetails = hashOk ? getJson(`/api/offers/${encodeURIComponent(ctx.offer.offer_id)}/settled`, { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ preimage: k }) })
+    .catch((e) => ({ fixError: e.message })) : null;
   if (token !== state.view) return;
   const evidenceExtra = [
     ["key k (from the payment)", k],
@@ -1003,7 +1073,7 @@ async function reportScreen(token, ctx, rec) {
     const statement = new TextEncoder().encode(`proofdesk/v1/fulfilled\n${ctx.challengeId}\n${ctx.offer.offer_id}\n`);
     const s = signChallenge(statement, ctx.buyer.privkey);
     if (s.signature) {
-      getJson(`/api/challenges/${encodeURIComponent(ctx.challengeId)}/fulfilled`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ offer_id: ctx.offer.offer_id, signature: s.signature }) })
+      fixDetails.then(() => getJson(`/api/challenges/${encodeURIComponent(ctx.challengeId)}/fulfilled`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ offer_id: ctx.offer.offer_id, signature: s.signature }) }))
         .then(() => store.setItem(`proofdesk.fulfilled.${ctx.offer.offer_id}`, "1"))
         .catch(() => {}); // the challenge may have expired on the server; the report is open either way
     }
@@ -1041,7 +1111,12 @@ async function reportScreen(token, ctx, rec) {
   };
 
   const text = printable(x);
-  const fixPairs = fix && typeof fix === "object" ? Object.entries(fix).map(([a, b]) => [a, typeof b === "string" ? b : JSON.stringify(b)]) : [];
+  const fixSlot = el("div", {}, el("p", { class: "muted small" }, "Loading fix details…"));
+  fixDetails.then(({ fix, fixError }) => {
+    mark("serverSettlementDone", target);
+    const pairs = fix && typeof fix === "object" ? Object.entries(fix).map(([a, b]) => [a, typeof b === "string" ? b : JSON.stringify(b)]) : [];
+    fill(fixSlot, pairs.length ? kv(pairs) : el("p", { class: "muted small" }, fixError ? `Fix details unavailable: ${fixError}` : "No fix details published."));
+  });
   const openedDoc = el("figure", { class: "sealed opened", "aria-label": "Opened report" },
     el("div", { class: "sealed-body" },
       el("p", { class: "doc-head mono" }, `REPORT · ${ctx.challengeId} · offer ${ctx.offer.offer_id}`),
@@ -1071,7 +1146,7 @@ async function reportScreen(token, ctx, rec) {
           el("summary", {}, "Revision details"),
           kv([["Old revision", ctx.challenge.old_rev]]),
           el("pre", { class: "mono wrap" }, oldRun.detail ?? oldRun.error ?? ""),
-          fixPairs.length ? kv(fixPairs) : el("p", { class: "muted small" }, fixError ? `Fix details unavailable: ${fixError}` : "No fix details published."),
+          fixSlot,
         ),
         el("h3", {}, "Keep it"),
         keepDownloads({
@@ -1080,7 +1155,7 @@ async function reportScreen(token, ctx, rec) {
           challengeSig: ctx.challengeSig,
           offerId: ctx.offer.offer_id,
           oldRev: ctx.challenge.old_rev,
-          fixedRev: fix?.fixed_rev,
+          fixDetails,
           inputBytes: x,
         }),
         el("h3", {}, "Check the maintainer key"),
@@ -1092,6 +1167,7 @@ async function reportScreen(token, ctx, rec) {
     fiberReceipt(ctx, rec, true),
     el("p", {}, el("button", { type: "button", class: "link", onclick: () => openEvidence(ctx, evidenceExtra) }, "Open the evidence")),
   );
+  mark("reportShown", target);
 }
 
 // ---------- the recorded run (only when the server has one) ----------
