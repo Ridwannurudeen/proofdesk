@@ -1,0 +1,51 @@
+# Proofdesk release gate
+
+From `app/`, run `npm run gate` for 20 fresh visits to the hosted site. Set
+`HOSTED_URL` to check a different site root. The visits read the catalogue link
+and open it without a trusted click, which would start channel preparation.
+They check the sealed offer and try an ordinary timestamp on the desk. The
+rule must hold and submission must stay disabled. Chromium disables its cache.
+Sessions 1–10 use a 1440 × 900 desktop. Sessions 11–20 emulate a 375 × 812
+phone and check for overflow and 44 × 44 CSS px targets. Sessions 15–20 use
+a 150 ms round trip, 1.6 Mbps down and 750 kbps up.
+
+Run `npm run gate -- --local` for the same 20 visits against a loopback app.
+Use `--local-quick` for two desktop and two phone sessions, with the last
+phone throttled. Both modes use a signed sample, the real browser verifier and
+local invoice and node stand-ins. They require a built `verify-wasm/pkg` and
+Chrome. Set `PROOFDESK_CHROME` if Chrome lives outside the usual install paths.
+
+## Hosted release sequence
+
+Use the **Hosted check** workflow with `mode=gate`. Preserve the first report
+from each stage. The two spending runs each repeat the read checks before
+spending. A failed read or a change to inventory during reads blocks spending.
+
+| Stage | Workflow inputs | Environment for `npm run gate` | Required result |
+| --- | --- | --- | --- |
+| Read | `spend=false` | Defaults | 20/20 visits |
+| Buy | `spend=true`, `purchases=3` | `GATE_SPEND=1` | 3/3 reports opened, desktop, phone, throttled phone |
+| Recover, in a later handoff window | `spend=true`, `interrupt=true` | `GATE_SPEND=1`, `GATE_INTERRUPT=1` | 1/1 interrupted payment recovered |
+
+Recovery replaces the ordinary purchase stage for that invocation. It closes
+a throttled phone context after the send and reopens the original offer with
+the same temporary Chromium profile. The check requires a settled, opened
+report with no second send or channel claim. The report distinguishes an
+unpaid, buyable offer from a settled payment. A payment that finishes before
+interruption, stays unpaid or remains unresolved fails the release check.
+
+Reserve one ready channel and one open offer per attempt. The app defaults to
+three handoff attempts per client per hour. Use a fresh handoff window and keep
+other traffic off the scratch inventory so that pool and offer deltas are
+attributable to the gate. `GATE_PURCHASES` accepts 0–6 ordinary attempts
+(default 3). Counts above three require a scratch deployment with a matching
+handoff limit. The gate does no automatic retries of failed purchases.
+
+The runner writes `gate-report.json` and `gate-report.txt` in the current
+directory. Set `GATE_REPORT` to change the output prefix. A failed session or
+inventory assertion makes the command exit nonzero. The workflow summary
+shows the table and the artifact contains the JSON report.
+
+For the [state D rehearsal](states.md#d-app-down), select `mode=states` and
+`expect_state=D`. Supply `fallback_video_url` and `verifier_url` as direct
+HTTPS links on the independent host. Check playback and verification separately.

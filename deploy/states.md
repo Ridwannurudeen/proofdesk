@@ -112,41 +112,62 @@ run in this browser.”
 
 ## D. App down
 
+Stage the static directory from the repository root with Node 22 or newer.
+Use a new output directory for each build. The last two arguments are optional.
+Omit both for local verifier testing before the final film is available.
+
+```sh
+node deploy/build-fallback.mjs out-fallback "https://$SITE_HOST" "$APPROVED_MP4" "$APPROVED_REPO_URL"
+node --test deploy/fallback.test.mjs
+```
+
+The test uses Python 3 to extract the ZIP, Chrome to verify both sealed
+sample packages from the extracted files, and Node to run the synthetic
+comparison. It does not publish anything or check video playback.
+
+After publication approval, serve the contents of `out-fallback/` at the
+root of the independent HTTPS origin. Keep its file layout, including
+`wasm/`. Serve the modules as JavaScript, the WASM as `application/wasm`,
+the ZIPs as `application/zip` and the film as `video/mp4`. Set `VIDEO_URL`
+to the origin's `/demo.mp4` and `BUNDLE_URL` to `/proofdesk-verifier.zip`
+as absolute URLs. The film is separate from the downloadable verifier.
+Use a clean browser and check the landing page before the outage rehearsal.
+
+From `app/`, when the approved rehearsal host is unavailable, run
+
 ```sh
 HOSTED_URL="https://$SITE_HOST" EXPECT_STATE=D \
   FALLBACK_VIDEO_URL="$VIDEO_URL" VERIFIER_URL="$BUNDLE_URL" \
   node test/e2e/states-journey.mjs
 ```
 
-Set `VIDEO_URL` to the direct video or stream URL and `BUNDLE_URL` to the
-direct bundle URL or standalone verifier page, on a host independent of the
-app. Use final URLs that return HTTP 200 without a redirect. The script
+Use final URLs that return HTTP 200 without a redirect. The script
 checks the response status and media type for each URL. Playback and proof
 verification are the manual checks below.
 
 1. On the rehearsal host run `sudo systemctl stop proofdesk.service`.
    Leave nginx and both Fiber units up. From outside, expect the site
    to return an upstream error and the probe to report **D: App unavailable**.
-2. Open the independently hosted video. Confirm it plays from start to
-   finish. Download the verification bundle from its independent URL.
-   It should contain `samples/`, the matching `challenges/`, a static
-   copy of `verify.html` with its JS, CSS and WASM, and the replay kit.
-3. With the app still down, open the independent `verify.html` or serve
-   the extracted static bundle on your machine with
+2. Open the independent landing page in a fresh browser. Confirm the
+   video plays from start to finish. Download both sample packages and
+   verify each in the hosted `verify.html`. Download and extract the
+   verifier ZIP. It includes the static verifier, signed challenges,
+   sample receipts, metadata, licences and a separate synthetic replay.
+3. With the app still down, serve the extracted static bundle locally with
    `python3 -m http.server 8765 --bind 127.0.0.1 --directory "$VERIFIER_DIR"`.
-   Visit `http://127.0.0.1:8765/verify.html`. Use the signature and challenge
-   from `challenges/` with the matching sample receipt and metadata.
-   Expect **Challenge signature, proof and bindings verified**. For the static
-   copy put `app/web/verify.html`, `app/web/js/` and `app/web/css/` at the
-   static root and copy `verify-wasm/pkg/` to `wasm/`. Serve only public
-   artifacts. Keep the JS modules and WASM available from the same origin.
-4. Extract the replay kit and run `node replay.mjs` in its directory.
-   Expect the signed challenge and input checks to pass and the old
-   revision to fail while the fixed revision passes. The kit runs
-   Proofdesk's copy of the rule. Stop your temporary static server,
+   On Windows use `python`. Visit `http://127.0.0.1:8765/verify.html`.
+   Select each `.package.json` in `samples/` and click **Verify proof**.
+   Expect **Challenge signature, proof and bindings verified** twice.
+   The individual challenge and signature in `challenges/` also work
+   with the corresponding receipt and metadata in `samples/<id>/`.
+4. Extract `synthetic-replay.zip` and run `node replay.mjs` in its directory.
+   Expect the original label `1 reports` to fail and the corrected label
+   `1 report` to pass. This unsigned wording example is independent of
+   both sealed samples. It provides no evidence of payment or opening.
+5. Stop your temporary static server,
    start Proofdesk again with `sudo systemctl start proofdesk.service`,
    and repeat the smoke check.
 
 Say “The live site is unavailable. The video shows the Testnet run.
-You can verify the sealed sample and run the replay locally with the
-download.”
+You can verify both sealed samples and run a separate synthetic
+comparison locally.”

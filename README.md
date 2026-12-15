@@ -1,8 +1,32 @@
 # Proofdesk
 
-Proofdesk lets a maintainer check whether a hidden input breaks an agreed rule before paying for it. The browser verifies the proof. A successful Fiber payment supplies the value needed, alongside the maintainer’s key, to open the input.
+**Verify that a hidden input breaks your rule before paying for the report.**
 
-This testnet demo uses public historical bugs. The demo server and hosted prover see submitted inputs, and the demo researcher’s Fiber node receives the bounty. Use public examples only.
+A maintainer signs a rule and sets a bounty. The browser checks that the proof and invoice match the sealed offer. If the maintainer buys it, Fiber settlement supplies the value that opens the report with the maintainer’s key.
+
+## Try it as a maintainer
+
+1. [Open Proofdesk on Testnet](https://proofdesk.gudman.xyz) and review the sealed timestamp report. Check the signed rule, proof and invoice.
+2. Try the altered proof. The browser rejects the copy and blocks payment.
+3. Return to the genuine offer. If you choose to buy, the browser pays over Fiber with sponsored Testnet CKB once the channel is ready.
+4. Compare the result across the two revisions. The offline replay kit contains the plaintext report.
+
+[Verify a sample independently](#verify-a-challenge-and-offer-without-proofdesks-server) without spending Testnet CKB.
+
+The demo has two fixed rules based on public historical bugs. Stock offers share a disposable maintainer key. The demo server and hosted prover see inputs sent through the desk, and the demo researcher’s Fiber node receives the bounty. Use public examples only.
+
+### Local verification baseline
+
+These checks ran on 15 December 2026 on the Windows working checkout based on `1e23546` with local handoff changes. The hosted release gate is pending.
+
+| Check | Result |
+| --- | --- |
+| Selected app unit tests, including signature, proof, purchase and server checks | 73/73 passed |
+| Browser UI suite | 32/32 passed |
+| Selected mock catalogue, payment and recovery scenarios | 23/23 passed |
+| Deploy suite | 13 passed, one Windows permission-test skip |
+| First load in local Chrome | Offer visible after 1,280 ms cold and 464 ms warm |
+| First local gate attempt | 10/20 read sessions passed. All ten phone sessions missed the 44 px target size. |
 
 ## The three roles
 
@@ -12,10 +36,10 @@ This testnet demo uses public historical bugs. The demo server and hosted prover
 | Researcher | Finds an input that breaks the rule, proves the failure, and offers the sealed input with a Fiber invoice. |
 | Proofdesk hub | Routes the testnet payment from the browser's Fiber node to the researcher's node. |
 
-## 60-second screen tour
+## Create a challenge and offer
 
 1. **Write a challenge.** Create a maintainer key in the browser. Pick one of the two built-in programs, set a bounty and an expiry, then sign and publish. The browser shows the exact file it signs and gives you a link to the challenge.
-2. **Open the researcher's desk.** The desk checks the signed challenge and shows its rule and price. Use the known public example for the demo. **Try it** checks the rule in the browser. **Prove and send sealed offer** queues the job and shows its progress. Follow the link when the offer is ready. Proving runs in the background and may take longer than the tour.
+2. **Open the researcher's desk.** The desk checks the signed challenge and shows its rule and price. **Try it** checks the input in the browser. **Prove and send sealed offer** queues the job and shows its progress. Follow the link when the offer is ready.
 3. **Buy the report.** Open the offer in the browser that holds the maintainer key and read the checks beside the sealed report. With a funded route, the **Pay … & open** button pays the invoice. After settlement, the report opens and replays the input on the old revision. Choose **Replay on the fixed revision** to check the correction. Download the input or choose **Download offline replay kit**. Unzip the kit and run `node replay.mjs` in the extracted folder to repeat the comparison offline.
 
 ## What runs in the demo
@@ -93,6 +117,10 @@ Both builds use the verify-only CLI and need no RISC Zero guest toolchain or Fib
 | `verify-wasm/` | WebAssembly bindings and the built browser verifier. |
 | `offers/` | Generated receipts, invoices and metadata, ignored by Git. |
 | `docs/` | [Protocol walkthrough](docs/how-it-works.md) and [build specification](docs/SPEC.md). |
+
+## Credits and licences
+
+Thanks to the Molecule and Chrono maintainers and contributors who reported and fixed the historical bugs used in the demo. The [third-party notices](THIRD-PARTY-NOTICES.md) list the upstream revisions, credits, dependency licences and remaining gaps in the inventory.
 
 ## License
 

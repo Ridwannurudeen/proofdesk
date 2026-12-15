@@ -12,8 +12,17 @@ name: Hosted check
           - buy
           - visitor
           - states
+          - gate
       spend:
-        description: Allow testnet spending for buy or visitor
+        description: Allow testnet spending for buy, visitor or gate
+        type: boolean
+        default: false
+      purchases:
+        description: Ordinary gate purchases (0 to 6, ignored for interruption)
+        type: string
+        default: '3'
+      interrupt:
+        description: Test one interrupted payment instead of ordinary purchases (gate only, requires spend)
         type: boolean
         default: false
       expect_state:
@@ -25,6 +34,12 @@ name: Hosted check
           - B
           - C
           - D
+      fallback_video_url:
+        description: Independent HTTPS video URL (required for state D)
+        type: string
+      verifier_url:
+        description: Independent HTTPS verifier or archive URL (required for state D)
+        type: string
       url:
         description: Hosted site root URL
         type: string
@@ -56,6 +71,7 @@ jobs:
         run: npm ci
 
       - name: Run hosted journey
+        if: ${{ inputs.mode != 'gate' }}
         working-directory: app
         shell: bash
         env:
@@ -63,6 +79,8 @@ jobs:
           HOSTED_MODE: ${{ inputs.mode }}
           HOSTED_SPEND: ${{ inputs.spend && '1' || '' }}
           EXPECT_STATE: ${{ inputs.expect_state }}
+          FALLBACK_VIDEO_URL: ${{ inputs.fallback_video_url }}
+          VERIFIER_URL: ${{ inputs.verifier_url }}
           HOSTED_MODE_RUN: ${{ inputs.mode }}
         run: |
           log="$RUNNER_TEMP/hosted-journey.log"
@@ -74,3 +92,32 @@ jobs:
             sed -nE '/^(PASS|WARN|FAIL) /s/^/    /p' "$log"
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+
+      - name: Run release gate
+        if: ${{ inputs.mode == 'gate' }}
+        working-directory: app
+        shell: bash
+        env:
+          HOSTED_URL: ${{ inputs.url }}
+          GATE_SPEND: ${{ inputs.spend && '1' || '' }}
+          GATE_PURCHASES: ${{ inputs.purchases }}
+          GATE_INTERRUPT: ${{ inputs.interrupt && '1' || '0' }}
+        run: |
+          export GATE_REPORT="$RUNNER_TEMP/proofdesk-gate"
+          status=0
+          npm run gate || status=$?
+          if [ -f "$GATE_REPORT.txt" ]; then
+            {
+              printf '### Proofdesk release gate\n\n```text\n'
+              cat "$GATE_REPORT.txt"
+              printf '```\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
+      - name: Upload release gate report
+        if: ${{ always() && inputs.mode == 'gate' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: proofdesk-gate
+          path: ${{ runner.temp }}/proofdesk-gate.json

@@ -10,7 +10,8 @@
     "test:ui": "node test/ui/run.mjs",
     "test:e2e": "node test/e2e/run.mjs",
     "test:v2ui": "node test/ui/v2.mjs",
-    "test:v2journey": "node test/e2e/v2-journey.mjs"
+    "test:v2journey": "node test/e2e/v2-journey.mjs",
+    "gate": "node test/e2e/gate-journey.mjs"
   },
   "engines": {
     "node": ">=22"

@@ -3,9 +3,11 @@
 Fiber's tutorials let you pay blind for a file, or pay after a middleman checks it.
 Proofdesk lets you check it yourself, unseen, then pay.
 
-Product: bounties for broken rules that cannot be faked and cannot go unpaid. A maintainer
-publishes a rule about their code. A researcher proves privately that some input breaks it.
-The maintainer verifies the proof, pays over Fiber, and the payment itself opens the report.
+A maintainer publishes a signed rule and names a bounty. A researcher seals an input and
+proves that it breaks the rule. The proof conceals the input from the buyer before opening.
+The hosted demo server and prover see inputs submitted through the desk. A buyer can verify
+the specified failure before deciding whether to purchase. With the maintainer key, the
+value supplied by Fiber settlement opens the report.
 
 Entry for the Nervos "Show Me the Use Case: Fiber Network" hackathon. Submissions close
 18 Dec 2026 23:59 UTC. New project, user-facing, working hosted demo and video, mocks stated.
@@ -14,8 +16,9 @@ Our own dates: full purchase working 15 Dec, video 17 Dec, submit 18 Dec by 12:0
 ## Roles
 - Maintainer (buyer): web app, Fiber node running in the browser.
 - Researcher (seller): command line prover and a native Fiber node.
-- Proofdesk (hub): native Fiber node routing buyer -> hub -> researcher. It earns a routing
-  fee, never holds the money and cannot open a report although the payment key passes through it.
+- Proofdesk (hub): native Fiber node that routes the payment from buyer to researcher and
+  can collect a routing fee. The hub can see the settlement preimage. Visitor reports also
+  require the browser's maintainer key. Stock offers use a shared disposable key.
 
 ## Challenge
 A file `challenges/<id>.json`: `id`, `title`, `repo`, `old_rev`, `rule` (plain words),
@@ -34,14 +37,16 @@ compressed). It names only the old revision. The fixed revision lives in
 ## Proof statement (RISC Zero 3.1.0)
 Private: x (1024 bytes, padded), k (32 bytes), e (secp256k1 secret).
 Journal: H = sha256(k); E = e*G; M; challenge_sha256; payee node pubkey; tag; C.
-key = sha256(k || ECDH(e, M).x); C = x XOR sha256 keystream(key); tag = sha256(key || C).
+The guest derives separate encryption and authentication keys from k and ECDH(e, M).x.
+It authenticates the ciphertext and journal fields with HMAC-SHA256. See the
+[sealing construction](how-it-works.md#2-prove-the-failure-and-seal-the-input).
 The guest panics unless the rule fails on x against the old revision.
 Publish only the succinct receipt (the composite one leaks run length).
 
 ## Offer
 `offers/<offer-id>/`: `receipt.bin`, `invoice.txt`, `meta.json` = {challenge_id, payee}.
-Proofs are made in advance (a pool), one secret k and one invoice per offer. Unpaid offers
-are reused.
+Stock offers have precomputed proofs. The desk queues fresh proofs on the hosted worker.
+Each offer has its own secret k and invoice.
 
 ## Buyer checks, all before the pay button is enabled
 1. Receipt verifies against the challenge's `image_id`.
@@ -50,11 +55,12 @@ are reused.
    payee, testnet, not expired.
 
 ## Purchase
-Store the purchase intent, then send one payment. A timeout stays pending; reload restores it.
-Never send a second payment for the same offer. On success check sha256(preimage) == H,
-decrypt with the maintainer key, check the tag, replay the rule in the browser (old revision
-fails), then "apply the fix" and replay (fixed revision passes). Offer the input as a
-downloadable regression test.
+Store the purchase intent, then send one payment. A timeout stays pending. While the browser
+retains the purchase record, reloading resumes the status check without resending the payment.
+Record a successful payment even if the opening value cannot be verified. Check
+sha256(preimage) == H, the maintainer key and the tag before decrypting. Compare the
+revealed input on the old and fixed revisions. The offline kit includes the plaintext
+report. The proof covers only the old revision.
 
 ## WASM interface (verify-wasm, wasm-bindgen, package in verify-wasm/pkg)
 - `verify_receipt(receipt: Uint8Array, image_id_hex: string) -> string`
@@ -67,32 +73,35 @@ downloadable regression test.
 ## Fiber
 - `@nervosnetwork/fiber-js` 0.10.1 in the browser (needs COOP/COEP headers). Native nodes are
   fnn v0.10.1. Researcher invoice: `new_invoice(payment_preimage=k, hash_algorithm=sha256)`.
-- The operator funds each visitor's channel with `open_channel_with_external_funding`, so a
-  judge needs no CKB. Keep a pool of pre-opened channels and hand one to each visitor
-  (export and import of the node's IndexedDB). Never run two copies of one exported state.
+- The operator pre-funds a pool of Testnet channels. Browsing the catalogue requires no
+  allocation. The browser can claim a channel while reviewing a verified offer, before
+  payment. It imports the prepared node's IndexedDB state. Never run two copies of one
+  exported state.
 - Known Fiber issues to design around: #1791 (a 14 to 30 s disconnect force-closes a
   channel), #1742 (HTTP 429 under concurrent payments). Use two channel pairs, a payment
   queue, a self-payment health check, and a clearly labelled "recorded run" if live fails.
-- Default routing max fee is 0.5%; raise max_fee if the hub charges more.
+- The browser caps the fee at the greater of 0.5% of the bounty or twice the hub's
+  proportional fee, rounded up to a whole shannon.
 
 ## Screens and look
 Challenges; Purchase (sealed document, the check list, "Pay & open"); Opened report with old
-vs fixed replay; Evidence drawer (proof, journal, hash match). Researcher desk is the CLI.
+vs fixed replay; Evidence drawer (proof, journal, hash match). Researchers can use the
+hosted desk or their own CLI.
 Look: an engineering notebook crossed with a receipt. Warm white paper, near-black text, thin
 graphite rules, deep green for verified, vermilion for a reproduced failure, monospace for
 evidence, a readable sans for decisions. A paper strip over the sealed document separates
 when payment settles; the content must truly be unavailable before that, never hidden with
 CSS. Status in words as well as colour, reduced-motion support, works on a phone.
 
-## Judge journey (under two minutes, no wallet, faucet, extension or account)
+## Judge journey (two-minute design target, no wallet, faucet, extension or account)
 Open the URL as maintainer -> try an altered offer (rejected, no money moves) -> buy the
-genuine one -> report opens -> replay old fails, fixed passes -> download the test. Also:
-"open with the relay's key" fails, and "pay from your own node" (raw invoice plus a box for
-the preimage).
+genuine one -> report opens -> replay old fails, fixed passes -> download the test.
+The wrong-key demonstration uses a random private key. The own-node option exposes the
+invoice and accepts a payment preimage.
 
 ## Stated as mocked or limited
-Testnet only. Operator-funded channels. Disposable demo maintainer key. Proofs made in
-advance. Public historical bugs, not new findings. No production confidentiality claim until
+Testnet only. Operator-funded channels. Disposable demo maintainer key. Precomputed stock
+proofs. Public historical bugs. No production confidentiality claim until
 the encryption is independently reviewed. Prior art to name: Fiber docs tutorials on
 paying to unlock, ZKCP, PCP, zkPoEX.
 
@@ -143,8 +152,8 @@ for `replay` and the `.fix.json` file. Offer ids stay `<challenge id>-<16 hex>`.
   title, repo, old_rev, rule, image_id, price_shannons, network, maintainer_pubkey,
   expires_at (ISO 8601 UTC). The signature is over the exact bytes, same scheme as sign.mjs.
 - Visitor challenges are unlisted: the creator's browser remembers them and anyone with the
-  link can open them. Only the holder of the key can pay. A new buyer check: not expired.
-  A challenge with a paid offer shows as fulfilled.
+  link can open them. The browser requires the matching key before offering payment.
+  A third party can pay the invoice separately, but only the maintainer can sign fulfilment.
 
 ### Researcher's desk (`#/desk/<challenge id>`)
 Shows the signed rule, price and expiry, checked in the browser. Input form per program, in the
@@ -192,7 +201,7 @@ is ever placed in a shell command line.
 ### Changes after review 4 (override the text above)
 - The key a buyer checks against follows from the challenge id opened: stock ids use the demo
   key, visitor ids only this browser's own key. A visitor challenge must have an expiry, and
-  paying needs at least 5 minutes left. A purchase keeps the files it was checked against.
+  paying needs more than 5 minutes left. A purchase keeps the files it was checked against.
 - A visitor challenge is fulfilled only when its maintainer signs that they paid
   (POST /api/challenges/<id>/fulfilled); the summary also reports offers_paid.
 - A job is accepted only if the input breaks the rule; one active job per address; none while 3

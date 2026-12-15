@@ -1,0 +1,617 @@
+import assert from "node:assert/strict";
+import { createECDH } from "node:crypto";
+import fs from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { mock } from "node:test";
+import { pathToFileURL } from "node:url";
+import { chromium } from "playwright-core";
+import { createApp } from "../../server/index.mjs";
+import { loadConfig } from "../../server/config.mjs";
+import { findChrome } from "../../tools/lib.mjs";
+import { payEnabled } from "./hosted-journey.mjs";
+
+const stock = /^#\/c\/(chrono-1705|molecule-117)$/;
+const stockIds = ["chrono-1705", "molecule-117"];
+const catalogueOffer = /^Review (?:the )?sealed report · [\d.]+ test CKB$/;
+const payName = /^Pay [\d.]+ CKB & open$/;
+const paymentPaths = /\/(?:api\/(?:handoff|jobs|admin|worker)\b|api\/offers\/[^/]+\/settled\b)/;
+const timeout = 120000;
+const desktop = { width: 1440, height: 900 };
+const phone = { width: 375, height: 812 };
+const mobile = {
+  deviceScaleFactor: 3, isMobile: true, hasTouch: true,
+  userAgent: "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36",
+};
+const clean = (message) => String(message).replace(/\b(?:0x)?[a-f\d]{64,}\b/gi, "[redacted]")
+  .replace(/https?:\/\/[^\s]+/g, (url) => {
+    try { return new URL(url).pathname; } catch { return "[URL]"; }
+  });
+const failed = ({ errors }) => errors.length > 0;
+const round = (ms) => Math.round(ms * 10) / 10;
+
+async function json(base, pathname) {
+  const res = await fetch(new URL(pathname, base), { redirect: "error", signal: AbortSignal.timeout(15000) });
+  assert.ok(res.ok, `${pathname} returned HTTP ${res.status}`);
+  return res.json();
+}
+
+async function inventory(base) {
+  const [config, rows] = await Promise.all([json(base, "/api/config"), json(base, "/api/challenges")]);
+  assert.ok(Number.isInteger(config.poolAvailable) && config.poolAvailable >= 0, "missing pool availability");
+  assert.equal(config.network, "testnet");
+  const offers = rows.filter(({ id }) => stockIds.includes(id)).map(({ id, offers_open, offers_paid }) => {
+    assert.ok([offers_open, offers_paid].every((n) => Number.isInteger(n) && n >= 0), `missing counts for ${id}`);
+    return { id, open: offers_open, paid: offers_paid };
+  });
+  return {
+    poolAvailable: config.poolAvailable,
+    offersOpen: offers.reduce((total, row) => total + row.open, 0),
+    offersPaid: offers.reduce((total, row) => total + row.paid, 0),
+    offers,
+  };
+}
+
+function isChainRead(request) {
+  if (request.method() === "OPTIONS") return true;
+  if (request.method() !== "POST") return false;
+  try {
+    const body = request.postDataJSON();
+    const calls = Array.isArray(body) ? body : [body];
+    return calls.length > 0 && calls.every((call) => call?.jsonrpc === "2.0" && call.method === "get_cells");
+  } catch {
+    return false;
+  }
+}
+
+async function setupPage(context, base, result, ckbRpc, fixture) {
+  context.setDefaultTimeout(timeout);
+  if (result.kind === "read") {
+    await context.routeWebSocket("**/*", (socket) => {
+      result.blockedRequests.push("WebSocket");
+      return socket.close();
+    });
+    await context.route("**/*", (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const method = request.method();
+      if (url.origin === base.origin && method === "GET" && !paymentPaths.test(url.pathname)) {
+        if (fixture && url.pathname === "/api/demo-maintainer-key") {
+          return route.fulfill({ json: { pubkey: fixture.pubkey } });
+        }
+        if (fixture && url.pathname === "/js/node.js") {
+          return route.fulfill({ contentType: "text/javascript", body: `
+            export const hasNodeState = () => false;
+            export class BuyerNode {
+              async start() {}
+              async parseInvoice() { return ${JSON.stringify(fixture.invoice)}; }
+            }
+          ` });
+        }
+        return route.continue();
+      }
+      if (url.href === ckbRpc && url.origin !== base.origin && isChainRead(request)) return route.continue();
+      result.blockedRequests.push(`${method} ${url.pathname}`);
+      return route.abort();
+    });
+  }
+  const page = context.pages()[0] ?? await context.newPage();
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/handoff" && request.method() === "POST") result.handoffRequests++;
+  });
+  page.on("pageerror", (error) => result.consoleErrors.push(clean(error.message)));
+  page.on("console", (message) => {
+    if (message.type() === "error") result.consoleErrors.push(clean(message.text()));
+  });
+  page.on("requestfailed", (request) => {
+    // Navigations and closing a context can cancel an otherwise healthy request.
+    result.failedRequests.push({ method: request.method(), path: new URL(request.url()).pathname,
+      error: clean(request.failure()?.errorText), cancelled: request.failure()?.errorText === "net::ERR_ABORTED" });
+  });
+  page.on("response", (response) => {
+    if (response.status() >= 400) {
+      result.failedRequests.push({ method: response.request().method(), path: new URL(response.url()).pathname,
+        error: `HTTP ${response.status()}`, cancelled: false });
+    }
+  });
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Network.enable");
+  await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+  if (result.kind === "read") {
+    await cdp.send("Network.setBlockedURLs", { urls: [
+      "*/api/handoff*", "*/api/admin/*", "*/api/worker/*", "*/api/jobs*", "*/api/offers/*/settled*",
+    ] });
+  }
+  if (result.throttled) {
+    await cdp.send("Network.emulateNetworkConditions", {
+      offline: false, latency: 150, downloadThroughput: 1600000 / 8, uploadThroughput: 750000 / 8,
+    });
+  }
+  return page;
+}
+
+async function navigate(page, url) {
+  const response = await page.goto(url, { waitUntil: "domcontentloaded" });
+  assert.ok(response === null || response.ok(), `navigation returned HTTP ${response?.status()}`);
+  assert.equal(page.url(), url, "navigation left the requested route");
+}
+
+async function measure(page, result, view, targets) {
+  if (result.viewport !== "phone") return;
+  const { width, scrollWidth } = await page.evaluate(() => ({
+    width: innerWidth, scrollWidth: document.documentElement.scrollWidth,
+  }));
+  assert.equal(width, phone.width, "phone layout viewport");
+  if (scrollWidth > width) result.overflow.push({ view, width, scrollWidth });
+  for (const [label, target] of targets) {
+    const box = await target.boundingBox();
+    assert.ok(box, `${view}: ${label} is missing`);
+    const size = { view, label, width: round(box.width), height: round(box.height),
+      passes: box.width >= 44 && box.height >= 44 };
+    result.tapTargets.push(size);
+  }
+}
+
+async function openOffer(page, base, result) {
+  await navigate(page, base.href);
+  const offer = page.locator("main a.primary").and(page.getByRole("link", { name: catalogueOffer }));
+  await offer.waitFor();
+  const box = await offer.boundingBox();
+  assert.ok(box && box.y >= 0 && box.y + box.height <= (result.viewport === "phone" ? phone.height : desktop.height),
+    "stock offer is outside the first screen");
+  result.firstScreenMs = round(await page.evaluate(() => new Promise((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now()))))));
+  const href = await offer.getAttribute("href");
+  assert.match(href, stock);
+  result.challenge = href.slice(4);
+  if (result.kind === "read") {
+    await measure(page, result, "catalogue", [["Review the sealed report", offer]]);
+    // Read the catalogue link without activating it. A trusted click makes the
+    // product prepare a funded channel even when the visitor never presses Pay.
+    await navigate(page, new URL(href, base).href);
+  } else {
+    await offer.click();
+  }
+  await page.getByRole("heading", { name: "Review and pay", exact: true }).waitFor();
+  const checks = page.getByRole("region", { name: "Checks", exact: true }).locator(".checks li");
+  result.checks = await checks.evaluateAll((rows) => ({
+    count: rows.length, failures: rows.filter((row) => !row.classList.contains("ok"))
+      .map((row) => row.querySelector(".label").textContent),
+  }));
+  const marks = await page.evaluate(() => ({
+    started: window.__pdTimings?.offerLoadStarted, done: window.__pdTimings?.offerChecksDone,
+  }));
+  assert.ok(Number.isFinite(marks.started) && Number.isFinite(marks.done) && marks.done >= marks.started,
+    "missing buyer check timing marks");
+  result.offerChecksMs = round(marks.done - marks.started);
+  assert.ok(result.checks.count >= 14 && !result.checks.failures.length, JSON.stringify(result.checks));
+  if (result.kind === "read") {
+    await measure(page, result, "offer", [["Pay", page.getByRole("button", { name: payName })]]);
+  }
+}
+
+async function readJourney(page, base, result) {
+  await openOffer(page, base, result);
+  await navigate(page, new URL("#/desk/chrono-1705", base).href);
+  await page.getByRole("heading", { name: "Researcher's desk", exact: true }).waitFor();
+  await page.locator("#in-format").fill("%Y-%m-%dT%H:%M:%S");
+  await page.locator("#in-text").fill("2025-06-03T13:48:36");
+  const tryIt = page.getByRole("button", { name: "Try it", exact: true });
+  await tryIt.click();
+  await page.getByText("Rule holds", { exact: true }).waitFor();
+  result.deskReplay = "rule holds";
+  const submit = page.getByRole("button", { name: "Prove and send sealed offer", exact: true });
+  assert.ok(await submit.isDisabled(), "ordinary date input must not be sent for proving");
+  await measure(page, result, "desk", [
+    ["Try it", tryIt],
+    ["Prove and send sealed offer", submit],
+  ]);
+  const activity = await page.evaluate(() => ({
+    purchases: window.proofdesk.purchases.all(localStorage).length,
+    payPressed: window.__pdTimings?.payPressed != null,
+    sendingPayment: window.__pdTimings?.sendingPayment != null,
+  }));
+  result.paymentActivity = activity;
+  assert.deepEqual(activity, { purchases: 0, payPressed: false, sendingPayment: false });
+  assert.equal(result.handoffRequests, 0, "read-only visit requested a channel");
+}
+
+async function verifyOpened(page) {
+  await page.getByRole("heading", { name: "Report opened", exact: true }).waitFor({ timeout: 240000 });
+  const receipt = page.getByRole("region", { name: "Fiber receipt", exact: true });
+  const field = (name) => receipt.getByText(name, { exact: true }).locator("+ dd").textContent();
+  assert.equal(await field("Payment"), "Settled according to this browser's Fiber node");
+  assert.equal(await field("Payment key matches"), "Yes");
+  await page.getByText("Failure reproduced", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Replay on the fixed revision", exact: true }).click();
+  await page.getByText("Rule holds", { exact: true }).waitFor();
+  // The replay is local and can finish before the server marks the offer paid.
+  await page.waitForFunction(() => window.__pdTimings?.serverSettlementDone != null);
+}
+
+async function interrupted(page, open, close, result) {
+  await (await payEnabled(page)).click();
+  // The app records paymentSent only after Fiber accepts the send or the
+  // payment appears in a status lookup. The earlier sending mark is pre-RPC.
+  await page.waitForFunction(() => window.__pdTimings?.paymentSent != null);
+  const retryUrl = page.url();
+  assert.match(new URL(retryUrl).hash, /^#\/o\/(chrono-1705|molecule-117)\/[a-z\d-]+$/);
+  const { paymentHash, ...interruption } = await page.evaluate(() => {
+    const id = location.hash.split("/").at(-1);
+    const record = window.proofdesk.purchases.get(localStorage, id);
+    const timing = window.__pdTimings;
+    return {
+      state: record?.state, paymentHash: record?.payment_hash,
+      sends: performance.getEntriesByName("proofdesk-sendingPayment").length,
+      funded: localStorage.getItem("proofdesk.keys") !== null,
+      sendingMs: timing.sendingPayment, sentMs: timing.paymentSent ?? null,
+      successMs: timing.paymentSuccess ?? null,
+    };
+  });
+  result.interruption = interruption;
+  // Closing the context preserves the live profile's IndexedDB without copying
+  // it while the node may still be writing. Open the profile only after close.
+  await close();
+  assert.ok(interruption.successMs === null && ["intent", "sent"].includes(interruption.state),
+    "payment reached a terminal state before the context could close");
+  assert.ok(interruption.funded && interruption.sends === 1 && paymentHash, "missing funded payment intent");
+
+  const handoffsBeforeRetry = result.handoffRequests;
+  const resumed = await open();
+  await resumed.addInitScript(() => {
+    window.__gatePaymentMessages = [];
+    const seen = new Set();
+    new MutationObserver(() => {
+      for (const element of document.querySelectorAll("main .pay [role=status], main > .verdict")) {
+        const words = element.textContent.trim();
+        if (words && !seen.has(words)) {
+          seen.add(words);
+          window.__gatePaymentMessages.push(words);
+        }
+      }
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+  // Reopen the original report URL to retry recovery, never a different invoice.
+  // The product resumes status queries automatically from the saved intent.
+  await navigate(resumed, retryUrl);
+  const opened = resumed.getByRole("heading", { name: "Report opened", exact: true });
+  const terminal = resumed.locator("main .pay .verdict.fail");
+  const pay = resumed.getByRole("button", { name: payName });
+  const retry = resumed.getByRole("button", { name: /^(Check payment status|Try opening again)$/ });
+  const outcome = opened.or(terminal).or(pay);
+  try {
+    await outcome.or(retry).first().waitFor({ timeout });
+    if (await retry.isVisible()) {
+      result.retriedWith = await retry.textContent();
+      await retry.click();
+      await outcome.first().waitFor({ timeout });
+    }
+    if (await opened.isVisible()) await verifyOpened(resumed);
+  } finally {
+    result.recovery = await resumed.evaluate((expectedHash) => {
+      const rec = window.proofdesk?.purchases.get(localStorage, location.hash.split("/").at(-1));
+      return {
+        messages: window.__gatePaymentMessages,
+        state: rec?.state ?? null, samePayment: rec?.payment_hash === expectedHash,
+        sends: performance.getEntriesByName("proofdesk-sendingPayment").length,
+      };
+    }, paymentHash);
+    result.recovery.messages = result.recovery.messages.map(clean);
+    result.recovery.handoffRequests = result.handoffRequests - handoffsBeforeRetry;
+  }
+  const { state: recovered, messages, samePayment, sends } = result.recovery;
+  assert.equal(sends, 0, "retry sent another payment for the same offer");
+  assert.equal(result.recovery.handoffRequests, 0, "retry requested another channel after sending payment");
+  if (await opened.isVisible()) {
+    assert.ok(samePayment && recovered === "settled", "opened report did not match the interrupted payment");
+    assert.ok(messages.every((words) => !/no money moved/i.test(words)), "a settled payment was described as no money moved");
+    return "settled and opened";
+  }
+  assert.ok(messages.length > 0, "recovery showed no explanation");
+  if (recovered === null && await pay.isVisible() && await pay.isEnabled() && await pay.getAttribute("aria-disabled") !== "true") {
+    const missing = await resumed.evaluate(async (hash) => {
+      const { state } = window.proofdesk;
+      const node = await state.nodeStarted;
+      const { isNotFound } = await import("/js/node.js");
+      try {
+        await node.getPayment("0x" + hash);
+        return false;
+      } catch (error) {
+        return isNotFound(error);
+      }
+    }, paymentHash);
+    if (missing) return "unpaid and buyable";
+  }
+  throw new Error(`same offer did not recover (${recovered ?? "unknown"}): ${messages.join(" | ")}`);
+}
+
+function contextOptions(result) {
+  const isPhone = result.viewport === "phone";
+  return { viewport: isPhone ? phone : desktop, ...(isPhone ? mobile : {}), serviceWorkers: "block" };
+}
+
+async function runSession(browser, base, result, ckbRpc, fixture, profile) {
+  let context;
+  const open = async () => {
+    const options = contextOptions(result);
+    context = profile
+      ? await chromium.launchPersistentContext(profile, { ...options, executablePath: findChrome(), headless: true })
+      : await browser.newContext(options);
+    return setupPage(context, base, result, ckbRpc, fixture);
+  };
+  const close = async () => {
+    if (!context) return;
+    await context.close();
+    context = null;
+  };
+  try {
+    if (result.kind !== "read") {
+      result.before = await inventory(base);
+      assert.ok(result.before.poolAvailable > 0 && result.before.offersOpen > 0, "purchase inventory exhausted");
+    }
+    const page = await open();
+    if (result.kind === "read") await readJourney(page, base, result);
+    else {
+      await openOffer(page, base, result);
+      if (result.kind === "interrupted") result.verdict = await interrupted(page, open, close, result);
+      else {
+        await (await payEnabled(page)).click();
+        await verifyOpened(page);
+      }
+    }
+  } catch (error) {
+    result.errors.push(clean(error.message));
+  } finally {
+    try {
+      await close();
+    } catch (error) {
+      result.errors.push(clean(error.message));
+    }
+    if (result.before) {
+      try {
+        result.after = await inventory(base);
+        assert.equal(result.before.poolAvailable - result.after.poolAvailable, 1, "expected exactly one pool claim");
+        const paid = result.after.offersPaid - result.before.offersPaid;
+        const open = result.before.offersOpen - result.after.offersOpen;
+        if (result.kind === "interrupted") {
+          assert.ok(paid >= 0 && paid <= 1 && open === paid, "unexpected stock inventory delta during interruption");
+        }
+        if (result.verdict || !failed(result)) {
+          const expected = result.verdict === "unpaid and buyable" ? 0 : 1;
+          assert.equal(paid, expected, "stock paid-count delta");
+          assert.equal(open, expected, "stock open-count delta");
+        }
+      } catch (error) {
+        result.errors.push(clean(error.message));
+      }
+    }
+    if (result.consoleErrors.length) result.errors.push("browser console errors");
+    if (result.failedRequests.some(({ cancelled }) => !cancelled)) result.errors.push("failed requests");
+    if (result.blockedRequests.length) result.errors.push("read-only guard blocked requests");
+    if (result.overflow.length) result.errors.push("horizontal overflow");
+    if (result.tapTargets.some(({ passes }) => !passes)) result.errors.push("tap targets below 44 × 44 CSS px");
+    if (result.kind === "interrupted" && failed(result)) result.verdict = "failed";
+  }
+}
+
+function row(kind, session, isPhone, throttled) {
+  return { kind, session, viewport: isPhone ? "phone" : "desktop", throttled,
+    firstScreenMs: null, offerChecksMs: null, consoleErrors: [], failedRequests: [], blockedRequests: [],
+    handoffRequests: 0, overflow: [], tapTargets: [], errors: [] };
+}
+
+function timings(rows) {
+  return ["desktop", "phone"].map((viewport) => {
+    const times = rows.filter((row) => row.viewport === viewport && row.firstScreenMs !== null)
+      .map(({ firstScreenMs }) => firstScreenMs).sort((a, b) => a - b);
+    const n = times.length;
+    return { viewport, measured: n,
+      medianMs: n ? round((times[Math.floor((n - 1) / 2)] + times[Math.floor(n / 2)]) / 2) : null,
+      worstMs: n ? times.at(-1) : null };
+  });
+}
+
+function reportText(report) {
+  const { read, purchases, interruption, summary, before, after } = report;
+  const lines = [
+    "Proofdesk release gate", "",
+    `Read sessions passed: ${summary.sessionsPassed}/${report.readTarget}`,
+    report.purchaseTarget ? `Purchases passed: ${summary.purchasesPassed}/${report.purchaseTarget}` : "Purchases skipped",
+    report.interruptionTarget ? `Interrupted payment: ${summary.interruptionsPassed}/1 (${interruption?.verdict ?? "blocked"})` : "Interrupted payment skipped",
+    `Pool available: ${before?.poolAvailable ?? "unknown"} → ${after?.poolAvailable ?? "unknown"}`,
+    `Stock offers open: ${before?.offersOpen ?? "unknown"} → ${after?.offersOpen ?? "unknown"}`,
+    `Stock offers paid: ${before?.offersPaid ?? "unknown"} → ${after?.offersPaid ?? "unknown"}`, "",
+    "Viewport | Measured | Median first screen (ms) | Worst first screen (ms)",
+    ...summary.timings.map((row) => `${row.viewport} | ${row.measured} | ${row.medianMs ?? "—"} | ${row.worstMs ?? "—"}`), "",
+    "Session | Viewport | First screen (ms) | Offer checks (ms) | Console errors | Failed requests | Overflow | Small targets | Result",
+  ];
+  for (const result of [...read, ...purchases, ...(interruption ? [interruption] : [])]) {
+    const label = `${result.kind} ${result.session}`;
+    const small = result.tapTargets.filter(({ passes }) => !passes);
+    lines.push([label, result.viewport + (result.throttled ? " throttled" : ""),
+      result.firstScreenMs ?? "—", result.offerChecksMs ?? "—", result.consoleErrors.length,
+      result.failedRequests.filter(({ cancelled }) => !cancelled).length, result.overflow.length, small.length,
+      failed(result) ? "FAIL" : "PASS"].join(" | "));
+    for (const error of [...result.errors, ...result.consoleErrors]) lines.push(`  ${label}: ${error}`);
+    for (const { method, path, error, cancelled } of result.failedRequests) {
+      if (!cancelled) lines.push(`  ${label}: ${method} ${path} — ${error}`);
+    }
+    for (const blocked of result.blockedRequests) lines.push(`  ${label}: blocked ${blocked}`);
+    for (const item of result.overflow) lines.push(`  ${label}: ${item.view} scrolls to ${item.scrollWidth}px at ${item.width}px`);
+    for (const item of small) lines.push(`  ${label}: ${item.view} / ${item.label} is ${item.width} × ${item.height}px`);
+  }
+  for (const error of report.errors) lines.push(`FAIL ${error}`);
+  return lines.join("\n") + "\n";
+}
+
+async function localFixture(servers, scratch) {
+  const repo = new URL("../../../", import.meta.url);
+  const sample = new URL("samples/chrono-1705/", repo);
+  const challenge = JSON.parse(fs.readFileSync(new URL("challenges/chrono-1705.json", repo)));
+  const receipt = fs.readFileSync(new URL("receipt.bin", sample));
+  const wasm = await import(new URL("verify-wasm/pkg/proofdesk_verify_wasm.js", repo).href);
+  wasm.initSync({ module: fs.readFileSync(new URL("verify-wasm/pkg/proofdesk_verify_wasm_bg.wasm", repo)) });
+  const journal = JSON.parse(wasm.verify_receipt(receipt, challenge.image_id));
+  const invoice = { currency: "Fibt", amount: String(challenge.price_shannons),
+    data: { payment_hash: journal.H, timestamp: Date.now(), attrs: [
+      { payee_public_key: journal.payee }, { hash_algorithm: "sha256" }, { expiry_time: 3600 },
+    ] } };
+  const rpc = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { method, id, params } = JSON.parse(body);
+    const result = method === "node_info" ? { pubkey: journal.payee }
+      : method === "parse_invoice" ? { invoice }
+      : method === "send_payment" && params[0]?.dry_run === true ? { fee: "0x0" } : null;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(result ? { jsonrpc: "2.0", id, result }
+      : { jsonrpc: "2.0", id, error: { code: -32601, message: "Unavailable in the gate fixture" } }));
+  });
+  servers.push(rpc);
+  await new Promise((resolve, reject) => rpc.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const rpcUrl = `http://127.0.0.1:${rpc.address().port}`;
+  const keyFile = new URL(import.meta.url);
+  const cfg = loadConfig({
+    PROOFDESK_HUB_RPC: rpcUrl,
+    PROOFDESK_RESEARCHER_RPC: rpcUrl,
+    PROOFDESK_RESEARCHER_PUBKEY: journal.payee,
+    PROOFDESK_HUB_WS: "/ip4/127.0.0.1/tcp/1/ws",
+    PROOFDESK_CKB_RPC: rpcUrl,
+    PROOFDESK_MAINTAINER_KEY_FILE: keyFile,
+    PROOFDESK_POOL_DIR: path.join(scratch, "pool"),
+    PROOFDESK_OFFERS_DIR: path.join(scratch, "offers"),
+  });
+  fs.cpSync(sample, path.join(cfg.offersDir, "chrono-1705-local"), { recursive: true });
+  const key = createECDH("secp256k1");
+  key.generateKeys();
+  const readFile = fs.readFileSync;
+  const stub = mock.method(fs, "readFileSync", (file, ...args) =>
+    file === keyFile ? key.getPrivateKey().toString("hex").padStart(64, "0") : readFile(file, ...args));
+  let app;
+  try {
+    app = await createApp(cfg);
+  } finally {
+    stub.mock.restore();
+  }
+  // The signed sample is bound to the published public key. The read-only
+  // browser fixture only needs that public half, and never opens a report.
+  app.catalog.maintainerPubkey = journal.M;
+  servers.push(app.server);
+  await new Promise((resolve, reject) => app.server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  return { base: new URL(`http://127.0.0.1:${app.server.address().port}/`), pubkey: journal.M, invoice };
+}
+
+export function gateTargets(env, local) {
+  const spend = env.GATE_SPEND === "1";
+  const interrupt = env.GATE_INTERRUPT ?? "0";
+  assert.match(interrupt, /^[01]$/, "GATE_INTERRUPT must be 0 or 1");
+  assert.ok(interrupt === "0" || spend, "interruption requires GATE_SPEND=1");
+  const requested = env.GATE_PURCHASES ?? "3";
+  assert.match(requested, /^[0-6]$/, "GATE_PURCHASES must be an integer from 0 to 6");
+  assert.ok(!(local && spend), "the local gate cannot spend");
+  return { readTarget: local === "--local-quick" ? 4 : 20,
+    purchaseTarget: spend && interrupt === "0" ? Number(requested) : 0, interruptionTarget: Number(interrupt) };
+}
+
+export async function runSpendStage(report, config, run) {
+  const attempts = report.purchaseTarget + report.interruptionTarget;
+  if (!attempts) return;
+  assert.ok(report.read.length === report.readTarget && !report.read.some(failed),
+    "incomplete or failed read stage, spending blocked");
+  assert.equal(config.researcherOnline, true, "researcher is offline");
+  assert.ok(report.afterRead.poolAvailable >= attempts && report.afterRead.offersOpen >= attempts,
+    "insufficient stock offers or channels for the selected stage");
+  if (report.interruptionTarget) {
+    report.interruption = row("interrupted", 1, true, true);
+    await run(report.interruption);
+    if (report.interruption.verdict === "unpaid and buyable") {
+      report.interruption.errors.push("recovery left the offer buyable, but the purchase did not open a report");
+    }
+    return;
+  }
+  for (let i = 1; i <= report.purchaseTarget; i++) {
+    const result = row("purchase", i, i % 3 !== 1, i % 3 === 0);
+    report.purchases.push(result);
+    await run(result);
+  }
+}
+
+export function summary(report) {
+  return { sessionsPassed: report.read.filter((result) => !failed(result)).length,
+    purchasesPassed: report.purchases.filter((result) => !failed(result)).length,
+    interruptionsPassed: report.interruption?.verdict === "settled and opened" ? 1 : 0,
+    timings: timings(report.read) };
+}
+
+async function main() {
+  const local = process.argv[2];
+  assert.ok(process.argv.length <= 3 && [undefined, "--local", "--local-quick"].includes(local),
+    "usage: npm run gate -- [--local|--local-quick]");
+  const report = { mode: local ? local.slice(2) : "hosted", read: [], purchases: [], interruption: null,
+    ...gateTargets(process.env, local), before: null, afterRead: null, after: null, errors: [] };
+  const total = report.readTarget;
+  const spend = report.purchaseTarget > 0 || report.interruptionTarget > 0;
+  const servers = [];
+  let browser;
+  let base;
+  let scratch;
+  try {
+    if (local || report.interruptionTarget) scratch = fs.mkdtempSync(path.join(tmpdir(), "proofdesk-gate-"));
+    const fixture = local ? await localFixture(servers, scratch) : null;
+    base = fixture?.base ?? new URL(process.env.HOSTED_URL ?? "https://proofdesk.gudman.xyz");
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname);
+    assert.ok((base.protocol === "https:" || (!spend && loopback && base.protocol === "http:")) &&
+      !base.username && !base.password && base.pathname === "/" && !base.search && !base.hash,
+    "HOSTED_URL must be an HTTPS site root or a loopback HTTP site root for a read-only run");
+    report.origin = base.origin;
+    const config = await json(base, "/api/config");
+    const ckbRpc = config.ckbRpc ? new URL(config.ckbRpc).href : undefined;
+    report.before = await inventory(base);
+    browser = await chromium.launch({ executablePath: findChrome(), headless: true });
+    for (let i = 1; i <= total; i++) {
+      const result = row("read", i, i > total / 2, i >= (total === 4 ? 4 : 15));
+      report.read.push(result);
+      await runSession(browser, base, result, ckbRpc, fixture);
+      console.log(`${failed(result) ? "FAIL" : "PASS"} read ${i}/${total} ${result.viewport}${result.throttled ? " throttled" : ""}`);
+    }
+    report.afterRead = await inventory(base);
+    assert.deepEqual(report.afterRead, report.before, "pool or stock offer counts changed during the read stage");
+    await runSpendStage(report, config, (result) => runSession(browser, base, result, ckbRpc, undefined,
+      result.kind === "interrupted" ? path.join(scratch, "profile") : undefined));
+  } catch (error) {
+    report.errors.push(clean(error.message));
+  } finally {
+    if (report.before) {
+      try {
+        report.after = await inventory(base);
+      } catch (error) {
+        report.errors.push(clean(error.message));
+      }
+    }
+    await browser?.close();
+    for (const server of servers.reverse()) {
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      });
+    }
+    if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
+    report.summary = summary(report);
+    const prefix = process.env.GATE_REPORT ?? "gate-report";
+    const table = reportText(report);
+    fs.writeFileSync(`${prefix}.json`, JSON.stringify(report, null, 2) + "\n");
+    fs.writeFileSync(`${prefix}.txt`, table);
+    console.log(table.trimEnd());
+    if (report.errors.length || [...report.read, ...report.purchases, report.interruption].filter(Boolean).some(failed)) {
+      process.exitCode = 1;
+    }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
+    console.error(`FAIL ${clean(error.message)}`);
+    process.exitCode = 1;
+  });
+}
