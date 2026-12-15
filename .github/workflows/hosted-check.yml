@@ -1,0 +1,63 @@
+name: Hosted check
+
+'on':
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Journey mode (buy requires scratch inventory)
+        type: choice
+        default: read
+        options:
+          - read
+          - buy
+          - visitor
+      spend:
+        description: Allow testnet spending for buy or visitor
+        type: boolean
+        default: false
+      url:
+        description: Hosted site root URL
+        type: string
+        default: https://proofdesk.gudman.xyz
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require spend approval for buy and visitor
+        if: ${{ (inputs.mode == 'buy' || inputs.mode == 'visitor') && !inputs.spend }}
+        run: |
+          echo '::error::Buy and visitor modes require spend=true.'
+          exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install app dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Run hosted journey
+        working-directory: app
+        shell: bash
+        env:
+          HOSTED_URL: ${{ inputs.url }}
+          HOSTED_MODE: ${{ inputs.mode }}
+          HOSTED_SPEND: ${{ inputs.spend && '1' || '' }}
+        run: |
+          log="$RUNNER_TEMP/hosted-journey.log"
+          status=0
+          node test/e2e/hosted-journey.mjs 2>&1 | tee "$log" || status=$?
+          {
+            printf '### Hosted journey timings\n\n'
+            sed -nE '/^(PASS|WARN|FAIL) /s/^/    /p' "$log"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

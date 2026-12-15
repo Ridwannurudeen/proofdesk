@@ -1,5 +1,6 @@
 // Run from app with node test/e2e/hosted-journey.mjs.
 // HOSTED_MODE=buy spends two stock offers on one channel.
+// Never run buy against live inventory.
 // HOSTED_MODE=visitor publishes one challenge, queues one proof and buys one offer.
 // Both spending modes require HOSTED_SPEND=1 and use a fresh browser context.
 import assert from "node:assert/strict";
@@ -18,6 +19,7 @@ const molecule = "molecule-117";
 const payName = /^Pay [\d.]+ CKB & open$/;
 const desktop = { width: 1280, height: 900 };
 const phone = { width: 375, height: 800 };
+const screenBudget = 3000;
 
 function chromeArgs(resolve) {
   if (!resolve) return [];
@@ -112,7 +114,13 @@ async function noOverflow(page) {
   assert.ok(scrollWidth <= width, `page is ${scrollWidth}px wide at ${width}px`);
 }
 
-async function readJourney(page, origin, diagnostics) {
+function checkTiming(name, elapsed, limit, budget = limit) {
+  const detail = `${name} took ${Math.round(elapsed)} ms from navigation start`;
+  assert.ok(elapsed < limit, `${detail} (limit ${limit} ms)`);
+  if (elapsed >= budget) console.log(`WARN ${detail} (budget ${budget} ms)`);
+}
+
+async function readJourney(page, origin, diagnostics, timeout, slowLine) {
   await page.addInitScript(() => {
     const observer = new MutationObserver(() => {
       const button = document.querySelector("main .pay button.primary");
@@ -124,14 +132,14 @@ async function readJourney(page, origin, diagnostics) {
     observer.observe(document, { subtree: true, childList: true, attributes: true });
   });
   let stockHref;
-  await step("Home shows a sealed offer and price within 3 s", async () => {
+  await step("Home shows a sealed offer and price on the first screen", async () => {
     await navigate(page, origin);
     const offer = page.getByRole("link", { name: /^Review sealed report · [\d.]+ test CKB$/ });
     await offer.waitFor();
     const box = await offer.boundingBox();
     assert.ok(box && box.y >= 0 && box.y + box.height <= desktop.height, "offer is outside the first screen");
     const elapsed = await page.evaluate(() => performance.now());
-    assert.ok(elapsed < 3000, `first screen took ${Math.round(elapsed)} ms from navigation start`);
+    checkTiming("First screen", elapsed, slowLine ? timeout : screenBudget, screenBudget);
     stockHref = await offer.getAttribute("href");
     assert.match(stockHref, /^#\/c\/(chrono-1705|molecule-117)$/);
     return `${Math.round(elapsed)} ms from home navigation start`;
@@ -152,6 +160,7 @@ async function readJourney(page, origin, diagnostics) {
     await payEnabled(page);
     const timing = await page.evaluate(() => performance.getEntriesByName("proofdesk-pay-enabled")[0]?.startTime);
     assert.ok(Number.isFinite(timing), "no Pay enabled mark");
+    checkTiming("Time to first decision", timing, timeout, slowLine ? screenBudget : timeout);
     return `${Math.round(timing)} ms from offer navigation start to Pay enabled`;
   });
 
@@ -379,6 +388,12 @@ async function main() {
   const mode = process.env.HOSTED_MODE ?? "read";
   assert.ok(["read", "buy", "visitor"].includes(mode), "HOSTED_MODE must be read, buy or visitor");
   assert.ok(mode === "read" || process.env.HOSTED_SPEND === "1", `${mode} requires HOSTED_SPEND=1`);
+  const timeoutText = process.env.HOSTED_TIMEOUT_MS;
+  const timeout = Number(timeoutText ?? 15000);
+  assert.ok(
+    (timeoutText === undefined || /^\d+$/.test(timeoutText)) && timeout > 0 && timeout <= 2147483647,
+    "HOSTED_TIMEOUT_MS must be a positive integer no greater than 2147483647",
+  );
   const url = new URL(process.env.HOSTED_URL ?? "https://proofdesk.gudman.xyz");
   assert.ok(
     !url.username && !url.password && (url.protocol === "https:" ||
@@ -396,7 +411,7 @@ async function main() {
     const page = await context.newPage();
     const diagnostics = [];
     const handoffs = [];
-    page.setDefaultTimeout(15000);
+    page.setDefaultTimeout(timeout);
     page.on("pageerror", (error) => diagnostics.push(error.message));
     page.on("console", (message) => {
       if (message.type() === "error" || /content security policy/i.test(message.text())) diagnostics.push(message.text());
@@ -417,7 +432,7 @@ async function main() {
         diagnostics.push("blocked WebSocket connection in read mode");
         return socket.close();
       });
-      await readJourney(page, url.origin, diagnostics);
+      await readJourney(page, url.origin, diagnostics, timeout, timeoutText !== undefined);
     } else {
       await navigate(page, url.origin);
       const config = await healthyConfig(page);

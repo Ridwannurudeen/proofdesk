@@ -218,6 +218,47 @@ test("smoke rejects a proxy response missing security headers", async (t) => {
   });
 });
 
+test("smoke enforces separate cache policies for pages, API responses and verifier assets", async (t) => {
+  const { cfg } = await setup(t);
+  const { server } = await createApp(cfg);
+  const script = "/wasm/proofdesk_verify_wasm.js";
+  const binary = "/wasm/proofdesk_verify_wasm_bg.wasm";
+  const cacheOverrides = new Map([[script, "max-age=60, public"], [binary, "public, max-age=0"]]);
+  server.prependListener("request", (req, res) => {
+    if (!cacheOverrides.has(req.url)) return;
+    const writeHead = res.writeHead;
+    res.writeHead = function (status, headers) {
+      const cache = cacheOverrides.get(req.url);
+      if (cache === null) delete headers["Cache-Control"];
+      else headers["Cache-Control"] = cache;
+      return writeHead.call(this, status, headers);
+    };
+  });
+  const base = await listen(t, server);
+  assert.match((await run("smoke", [base], {})).stdout, /Smoke passed/);
+  cacheOverrides.clear();
+
+  for (const [route, cache] of [
+    ["/", "public, max-age=300"],
+    [`/api/challenges/${PROGRAMS[0]}/signature`, "public, max-age=300"],
+    [script, "no-store"],
+    [script, "private, max-age=300"],
+    [script, "public, max-age=300, immutable"],
+    [script, "public, max-age=30, max-age=300"],
+    [script, "public, max-age=3e2"],
+    [script, null],
+    [binary, "public, max-age=301"],
+  ]) {
+    cacheOverrides.set(route, cache);
+    await assert.rejects(run("smoke", [base], {}), (e) => {
+      assert.equal(e.code, 1);
+      assert(e.stderr.startsWith(`Smoke failed: ${route}: expected cache-control`), e.stderr);
+      return true;
+    });
+    cacheOverrides.delete(route);
+  }
+});
+
 test("rehearse distinguishes the four states without leasing or spending", async (t) => {
   const requests = [];
   let state = "A";

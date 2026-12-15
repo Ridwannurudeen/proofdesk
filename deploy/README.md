@@ -1,9 +1,11 @@
 # Host Proofdesk on CKB Testnet
 
-The Linux host runs nginx, the Proofdesk app, and two always-on Fiber Testnet
-nodes. Both Fiber nodes bind P2P and JSON-RPC to loopback. nginx serves the
-app over HTTPS and forwards a second hostname's WSS traffic to the hub's
-P2P listener. The hub routes browser payments to the receiver on the same host.
+The hosted deployment runs on a shared Ubuntu 24.04 host with nginx 1.24,
+the Proofdesk app, and two always-on Fiber Testnet nodes. Both Fiber nodes
+bind P2P and JSON-RPC to loopback. nginx loads the site from
+`/etc/nginx/sites-available/proofdesk`. It serves the app over HTTPS at
+`proofdesk.example` and forwards WSS at `hub.proofdesk.example` to the hub.
+The hub routes browser payments to the receiver on the same host.
 Use the [owner checklist](OWNER-CHECKLIST.md) to provision the host and the
 [rehearsal runbook](states.md) to check each failure mode.
 
@@ -11,10 +13,10 @@ The pool filler is an operator command on the Linux host. It runs headless
 Chrome and opens a funded browser-to-hub channel for each entry. Its signing
 server listens on an ephemeral loopback port. The public app gives out the
 exported state once by moving it from `ready/` to `handed/`. The GPU machine
-runs the CUDA prover CLI and the polling worker. The worker polls and
-uploads offers over HTTPS. A loopback SSH forward lets the prover create
-invoices on the hosted researcher. The GPU and forward can both go offline
-while the hosted receiver continues to settle existing invoices.
+is the owner's PC and runs the CUDA prover CLI and the polling worker. The
+worker polls and uploads offers over HTTPS. A restricted loopback SSH
+forward lets the prover create invoices on the hosted researcher. The GPU
+and forward can both go offline while the receiver settles existing invoices.
 
 [proofdesk.service](proofdesk.service) uses systemd so the host can supervise
 the single app process, collect its logs, and restrict its writes to
@@ -31,9 +33,9 @@ and [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/syste
    newer, npm, nginx with TLS, Certbot, and Chrome or Chromium for the filler.
    The example uses `proofdesk.example` and `hub.proofdesk.example`, with both
    names resolving to nginx. The unit expects Node at `/usr/bin/node`. The
-   upstreams are app HTTP on `127.0.0.1:8790` and hub P2P WebSocket on
-   `127.0.0.1:8238`. Adjust the unit and proxy together if the host uses
-   different paths or ports. If the host has IPv4 only, omit the IPv6 listeners.
+   upstreams are app HTTP on `127.0.0.1:8793` and hub P2P WebSocket on
+   `127.0.0.1:8238`. Ports 8790–8792 were already occupied on the shared host.
+   If the host has IPv4 only, omit the IPv6 listeners.
    Expose 80 and 443 to visitors. Keep the upstreams private and use
    restricted SSH access for the GPU forward.
 2. **Stage a release and its state.** Put the same reviewed revision at
@@ -71,18 +73,26 @@ and [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/syste
    and provision it privately on both machines.
 4. **Start and peer the two Fiber nodes on the web host.** Use the pinned
    fnn v0.10.1 Testnet binary and separate copies of the Testnet config.
+   The live node identities and channels were moved from the owner's PC
+   in a cold copy. Follow the [migration checklist](OWNER-CHECKLIST.md#cold-copy-migration)
+   before starting migrated state. The retired PC copies must never run again.
 
    | Field | Hub | Researcher |
    | --- | --- | --- |
+   | Service | `proofdesk-fiber-hub.service` | `proofdesk-fiber-researcher.service` |
+   | Service user | `proofdesk-hub` | `proofdesk-researcher` |
    | Config | /etc/proofdesk/hub.yml | /etc/proofdesk/researcher.yml |
    | State and keys | /var/lib/proofdesk-fiber-hub | /var/lib/proofdesk-fiber-researcher |
-   | `fiber.listening_addr` | `/ip4/127.0.0.1/tcp/8228` | `/ip4/127.0.0.1/tcp/18228` |
-   | `fiber.listening_addrs` | `["/ip4/127.0.0.1/tcp/8238/ws"]` | `[]` |
+   | Native P2P listener | `127.0.0.1:8238` (shared with WS) | `127.0.0.1:18228` |
+   | WebSocket listener | `127.0.0.1:8238` | — |
    | `rpc.listening_addr` | `127.0.0.1:8237` | `127.0.0.1:18227` |
+   | Password environment file (0600) | `/etc/proofdesk/fiber-hub.env` | `/etc/proofdesk/fiber-researcher.env` |
    | `fiber.announce_listening_addr` | `false` | `false` |
    | `fiber.announced_addrs` | `["/dns4/hub.proofdesk.example/tcp/443/wss"]` | `[]` |
 
-   Use the separate systemd services in the [owner checklist](OWNER-CHECKLIST.md).
+   Install the systemd drop-ins in the [owner checklist](OWNER-CHECKLIST.md).
+   They load the fnn password through `EnvironmentFile` and set
+   `MemoryMax=700M` and `CPUQuota=100%` for each Fiber service.
    Substitute the actual hub name in the advertised WSS address. fnn appends
    the hub peer ID to that address.
    From the researcher's local RPC, call `connect_peer`
@@ -126,18 +136,20 @@ and [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/syste
 6. **Install TLS before filling the pool.** Create
    `/var/www/proofdesk-acme`, then install only the port-80 block from
    [proofdesk.nginx.conf](proofdesk.nginx.conf), with the actual names. Put it
-   where the host's nginx includes files in its `http` context. Run
-   `sudo nginx -t` and `sudo systemctl reload nginx`. Issue a certificate for
-   both names using
-   `sudo certbot certonly --webroot -w /var/www/proofdesk-acme -d <site-host> -d <hub-host>`.
-   Install the full file with the actual certificate paths, test nginx again
-   and reload. Set up renewal with a successful-renewal nginx reload hook and
-   verify renewal with `sudo certbot renew --dry-run`. The app vhost passes
-   COOP, COEP, CORP and CSP through, disables cache, and overwrites the
-   forwarded headers using the direct client connection. The hub vhost passes
-   HTTP/1.1 Upgrade and Connection to the Fiber P2P listener with a long idle
-   timeout. See [nginx WebSocket proxying](https://nginx.org/en/docs/http/websocket.html)
-   and [Certbot webroot and renewal](https://eff-certbot.readthedocs.io/en/stable/using.html).
+   at `/etc/nginx/sites-available/proofdesk` and enable it in nginx's
+   `http` context. Test and reload nginx, then issue two separate Let's Encrypt
+   certificates, one per name, using the [owner checklist](OWNER-CHECKLIST.md).
+   Install the full file with the certificate paths for each name, test nginx
+   again and reload. Set up renewal with a successful-renewal nginx reload hook
+   and verify renewal with `sudo certbot renew --dry-run`.
+   The app vhost enables HTTP/2 and gzip for WASM, JavaScript, CSS and JSON.
+   Its `location ~ ^/(wasm|js|css|vendor)/` block replaces the upstream
+   `Cache-Control` header with `public, max-age=300`. Both app locations
+   pass COOP, COEP, CORP and CSP through, leave nginx proxy caching off and
+   overwrite the forwarded headers using the direct client connection.
+   The hub vhost passes HTTP/1.1 Upgrade and Connection to the Fiber P2P
+   listener with a long idle timeout and returns 426 without a WebSocket
+   upgrade. [nginx WebSocket proxying](https://nginx.org/en/docs/http/websocket.html)
 7. **Fill the pool with the public app stopped.** In the filler-only settings
    file, set the operator key path, any funding limits, and `TMPDIR` to a
    private existing directory below `/var/lib/proofdesk-filler`. As the
@@ -189,6 +201,10 @@ and [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/syste
 
 ### Purchase readiness
 
+Never run `HOSTED_MODE=buy` against live inventory. The stock purchase test
+consumes two real Testnet offers and claims one funded browser channel from
+the pool. Use the hosted journey's default read mode for an inventory check.
+
 Smoke can pass with an empty channel pool. Before a live demo, check these
 responses on the hosted site.
 
@@ -201,10 +217,13 @@ responses on the hosted site.
 ## Server and filler settings
 
 Defaults below come from [app/server/config.mjs](../app/server/config.mjs).
-The unit expects paths under `/var/lib/proofdesk` for writable state and a
-loopback app listener. The example hostnames and paths above are placeholders.
+The hosted `proofdesk.service` runs as `proofdesk` and reads
+`/etc/proofdesk/server.conf`. It expects paths under `/var/lib/proofdesk`
+for writable state and a loopback app listener. The example hostnames are
+placeholders.
 
 ```ini
+PROOFDESK_PORT=8793
 PROOFDESK_HUB_WS=/dns4/hub.proofdesk.example/tcp/443/wss/p2p/<hub-peer-id>
 PROOFDESK_MAINTAINER_KEY_FILE=/var/lib/proofdesk/demo-maintainer.key
 PROOFDESK_POOL_DIR=/var/lib/proofdesk/pool
@@ -224,7 +243,7 @@ when enabling the GPU worker.
 | `PROOFDESK_MAINTAINER_KEY_FILE` | Required. Disposable demo maintainer key file. |
 | `PROOFDESK_POOL_DIR` | Required. Directory for ready and handed channels, jobs, settled offers and route health. |
 | `PROOFDESK_HOST` | Bind address. Defaults to `127.0.0.1`. |
-| `PROOFDESK_PORT` | App HTTP port. Defaults to 8790. Match nginx if changed. |
+| `PROOFDESK_PORT` | App HTTP port. Set to 8793 on the hosted deployment to match nginx. The app defaults to 8790 without this setting. |
 | `PROOFDESK_HUB_RPC` | Hub's native JSON-RPC. Defaults to `http://127.0.0.1:8237`. |
 | `PROOFDESK_CKB_RPC` | Browser and operator Testnet CKB RPC, also added to the CSP. Defaults to the project's public Testnet endpoint. Use HTTPS with browser CORS support. |
 | `PROOFDESK_CHALLENGES_DIR` | Stock challenge JSON, signatures and fix metadata. Defaults to `challenges/` in the checkout. |
@@ -257,11 +276,13 @@ Load the hosted settings for operator commands so they use the hosted receiver.
 ## GPU worker settings
 
 On the GPU machine, open the SSH forward inside the Linux or WSL environment
-where the prover CLI runs. Use a restricted forwarding account and verify
-the SSH host key. Keep the forward open while making offers.
+where the prover CLI runs. Use the dedicated key for the forward-only account
+in the [owner checklist](OWNER-CHECKLIST.md) and verify the SSH host key.
+Keep the forward open while making offers.
 
 ```sh
-ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:18227:127.0.0.1:18227 "$FORWARD_USER@$WEB_HOST"
+ssh -NT -o ExitOnForwardFailure=yes -o IdentitiesOnly=yes -i "$FORWARD_KEY" \
+  -L 127.0.0.1:18227:127.0.0.1:18227 "$FORWARD_USER@$WEB_HOST"
 ```
 
 Confirm `node_info` through the forward returns the hosted receiver's key.
@@ -303,6 +324,8 @@ app with its current persistent state. Preserve live Fiber databases, all
 handed-out state, the sponsor ledger and settlement records. Restoring an old
 copy of live channel state can put a second copy of a channel into service.
 
-Local checks run with `node --test deploy/deploy.test.mjs`. Use Linux to
-exercise the POSIX file-mode check and the target host to validate nginx and
-systemd before going public.
+Local checks run with `node --test deploy/deploy.test.mjs`. The current
+smoke probe expects `Cache-Control: no-store` on verifier JavaScript and
+reports a failure when the app serves the five-minute asset cache header.
+Use Linux to exercise the POSIX file-mode check and the target host to
+validate nginx and systemd.

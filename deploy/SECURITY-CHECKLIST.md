@@ -7,8 +7,12 @@
   both Fiber JSON-RPC ports, and the filler's signing listener private. The
   worker makes outbound HTTPS requests, and the researcher dials the hub.
 - [ ] Confirm the upstream app provides COOP `same-origin`, COEP
-  `require-corp`, CORP `same-origin`, CSP, `nosniff`, `no-referrer` and
-  `Cache-Control: no-store`. Verify with the outside smoke test. Keep
+  `require-corp`, CORP `same-origin`, CSP, `nosniff` and `no-referrer`.
+  Require `Cache-Control: no-store` on HTML and all API responses.
+  Cacheable static assets use `Cache-Control: public, max-age=300`.
+  The outside smoke test checks the page, its API requests, and the verifier
+  JavaScript and WASM. For the verifier assets it requires exactly `public`
+  and a `max-age` of at most 300 seconds. Keep
   `PROOFDESK_TRUST_PROXY=1` with nginx on loopback. Have the last trusted
   proxy supply the real client address and HTTPS scheme. If another proxy or
   CDN is introduced, check the address chain before opening the site.

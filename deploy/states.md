@@ -1,8 +1,11 @@
 # Four hosting rehearsals
 
-Use the approved Testnet rehearsal host and a fresh browser session for
-each purchase. Keep two unexpired genuine stock offers, funded browser
-channel exports, and one real recorded purchase loaded before starting.
+Use the approved Testnet rehearsal host with dedicated rehearsal inventory
+and a fresh browser session for each purchase. Never run the stock purchase
+test (`HOSTED_MODE=buy`) on live inventory. It pays two real Testnet
+invoices and claims one funded browser channel from the pool. Keep two
+unexpired genuine stock offers, funded browser channel exports, and one
+real recorded purchase loaded before starting.
 The recorded offer must already be consumed. Put the fallback video,
 static verifier and download on independently hosted URLs and have both
 links open in another tab.
@@ -13,6 +16,25 @@ request is unreachable from your probe. A nonzero exit means the responses
 are inconsistent or a required condition is missing. Stock counts come
 from the challenge listing. The probe leaves inventory alone. Check
 invoice expiry, signature, proof, and live routes in the browser.
+
+The reference layout uses shared Ubuntu 24.04 and nginx 1.24 with the
+site at `/etc/nginx/sites-available/proofdesk`. Each name has its own Let's
+Encrypt certificate from `/var/www/proofdesk-acme`. The app at
+`proofdesk.example` proxies to `127.0.0.1:8793` with HTTP/2, gzip and a
+five-minute asset cache policy. The hub at `hub.proofdesk.example` proxies
+WSS to `127.0.0.1:8238` and returns 426 without an upgrade. Use the hosted
+units and their [drop-ins](OWNER-CHECKLIST.md#fiber-service-drop-ins).
+The old PC copies of both Fiber identities are retired. Leave them offline
+in every rehearsal. The GPU worker can poll the app over HTTPS and use
+its [restricted forward](README.md#gpu-worker-settings) to reach the hosted
+researcher's RPC while both PC copies stay offline.
+
+For the browser read check from `app/`, set `HOSTED_URL` to the approved
+site and run `node test/e2e/hosted-journey.mjs` in the default read mode.
+On a lossy connection, set `HOSTED_TIMEOUT_MS` to a positive duration in
+milliseconds. The page timeout defaults to 15000 ms. With the override set,
+the first-screen and first-decision checks warn at 3000 ms and fail at the
+configured limit.
 
 ## A. App, hub, receiver and worker online
 

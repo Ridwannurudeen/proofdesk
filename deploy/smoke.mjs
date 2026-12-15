@@ -14,7 +14,7 @@ try {
   process.exit(2);
 }
 
-async function get(route, mime) {
+async function get(route, mime, cacheable = false) {
   const res = await fetch(new URL(route, base), { redirect: "error", signal: AbortSignal.timeout(15000) });
   assert.equal(res.status, 200, `${route}: HTTP ${res.status}`);
   const type = res.headers.get("content-type")?.split(";")[0].trim();
@@ -25,9 +25,17 @@ async function get(route, mime) {
     ["cross-origin-resource-policy", "same-origin"],
     ["x-content-type-options", "nosniff"],
     ["referrer-policy", "no-referrer"],
-    ["cache-control", "no-store"],
   ]) {
     assert.equal(res.headers.get(header), value, `${route}: expected ${header} = ${value}`);
+  }
+  const cache = res.headers.get("cache-control");
+  if (cacheable) {
+    const directives = cache?.toLowerCase().split(",").map((part) => part.trim()).sort() ?? [];
+    const maxAge = /^max-age=(\d+)$/.exec(directives[0]);
+    assert(directives.length === 2 && directives[1] === "public" && maxAge && Number(maxAge[1]) <= 300,
+      `${route}: expected cache-control = public, max-age=0 to 300; got ${JSON.stringify(cache)}`);
+  } else {
+    assert.equal(cache, "no-store", `${route}: expected cache-control = no-store`);
   }
   assert(res.headers.has("content-security-policy"), `${route}: missing Content-Security-Policy`);
   return res;
@@ -84,12 +92,12 @@ async function smoke() {
   for (const program of PROGRAMS) assert(seen.has(program), `/api/challenges: missing stock challenge ${program}`);
   assert.equal(maintainerKeys.size, 1, "/api/challenges: stock challenges disagree on the demo maintainer key");
 
-  const entry = await get(config.wasmEntry, ["text/javascript", "application/javascript"]);
+  const entry = await get(config.wasmEntry, ["text/javascript", "application/javascript"], true);
   const glue = await entry.text();
   const wasmName = /new URL\(['"]([a-z0-9_-]+\.wasm)['"],\s*import\.meta\.url\)/i.exec(glue)?.[1];
   assert(wasmName, `${config.wasmEntry}: no wasm-bindgen binary URL found`);
   const wasmRoute = new URL(wasmName, new URL(config.wasmEntry, base)).pathname;
-  const wasm = await WebAssembly.compileStreaming(await get(wasmRoute, ["application/wasm"]));
+  const wasm = await WebAssembly.compileStreaming(await get(wasmRoute, ["application/wasm"], true));
   const exports = new Set(WebAssembly.Module.exports(wasm).filter(({ kind }) => kind === "function").map(({ name }) => name));
   for (const name of ["verify_receipt", "open_report", "replay", "verify_challenge_signature", "maintainer_public_key", "sign_challenge", "encode_input"]) {
     assert(exports.has(name), `${wasmRoute}: missing ${name} export`);
