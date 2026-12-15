@@ -1,0 +1,77 @@
+name: screens
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Public site to photograph
+        default: https://proofdesk.gudman.xyz
+
+permissions:
+  contents: read
+
+jobs:
+  screens:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install app dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Photograph the routes
+        working-directory: app
+        env:
+          SITE: ${{ inputs.url }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots"
+          cat > tour.mjs <<'JS'
+          import { chromium } from "playwright-core";
+          import { findChrome } from "./tools/lib.mjs";
+          const site = process.env.SITE.replace(/\/$/, "");
+          const out = process.env.OUT;
+          const browser = await chromium.launch({ executablePath: findChrome(), headless: true });
+          const sizes = [["d", { viewport: { width: 1440, height: 900 } }], ["m", { viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }]];
+          for (const [tag, options] of sizes) {
+            const ctx = await browser.newContext({ ...options, serviceWorkers: "block" });
+            const shoot = async (name, url, ready) => {
+              const page = await ctx.newPage();
+              page.setDefaultTimeout(60000);
+              const t0 = Date.now();
+              await page.goto(url, { waitUntil: "domcontentloaded" });
+              let content = -1;
+              try { await page.locator(ready ?? "main h1, main h2").first().waitFor(); content = Date.now() - t0; } catch {}
+              await page.waitForTimeout(1500);
+              await page.screenshot({ path: `${out}/${name}-${tag}.png`, fullPage: true });
+              console.log(tag, name, "content visible after ms:", content);
+              return page;
+            };
+            const home = await shoot("home", `${site}/#/`);
+            const offer = await home.getByRole("link", { name: "Review the offer" }).first().getAttribute("href").catch(() => null);
+            console.log("offer link", offer);
+            if (offer) {
+              await shoot("offer", `${site}/${offer}`, "main h1, main h2");
+              await shoot("offer-altered", `${site}/${offer}/altered-proof`);
+            }
+            await shoot("desk", `${site}/#/desk/chrono-1705`);
+            await shoot("maintainer", `${site}/#/maintainer`);
+            await shoot("recorded", `${site}/#/recorded`);
+            await shoot("verify", `${site}/verify.html`, "main h1");
+            await ctx.close();
+          }
+          await browser.close();
+          JS
+          OUT="$RUNNER_TEMP/shots" node tour.mjs
+          rm tour.mjs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: ${{ runner.temp }}/shots
