@@ -1,7 +1,7 @@
 // The buyer's Fiber node, running in this tab (fiber-js, WASM). It talks to the Proofdesk
 // hub over WebSocket; payments to the researcher are routed through the hub.
 import { Fiber, randomSecretKey } from "/vendor/fiber-js.js";
-import { parseDocument } from "/vendor/yaml/index.js";
+import { parseDocument } from "/vendor-bundle/yaml.js";
 import { KEYS_ITEM } from "./state-transfer.js";
 import { hex, unhex, sleep, strip0x } from "./util.js";
 

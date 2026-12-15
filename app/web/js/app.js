@@ -1,7 +1,6 @@
 // Proofdesk maintainer page. Runs a Fiber node in the tab, checks an offer before paying,
 // pays once, and opens the report with the key the payment reveals.
 // Everything from offers, proofs and reports reaches the DOM through textContent only.
-import { BuyerNode, hasNodeState, isNotFound } from "./node.js";
 import { importState } from "./state-transfer.js";
 import * as purchases from "./purchases.js";
 import { routeReason } from "./route.js";
@@ -17,6 +16,8 @@ const store = window.localStorage;
 const FAST_POLL_MS = 250;
 const FAST_POLL_FOR_MS = 90000;
 const SLOW_POLL_MS = 3000;
+let sessionReady;
+let nodeModule;
 
 const state = {
   cfg: null,
@@ -70,6 +71,8 @@ function scratchKeys() {
 }
 
 async function startNode() {
+  nodeModule ??= await import("./node.js");
+  const { BuyerNode, hasNodeState } = nodeModule;
   const keys = hasNodeState() ? null : scratchKeys();
   const node = new BuyerNode(state.cfg);
   await node.start(keys ? { keys, prefix: `/scratch-${keys.fiber.slice(0, 8)}` } : {});
@@ -92,7 +95,7 @@ function claimChannel() {
   state.funding = (async () => {
     setNodeStatus("pending", "Getting you a pre-opened payment channel…");
     try {
-      if (!hasNodeState()) {
+      if (!nodeModule.hasNodeState()) {
         const { dump } = await getJson("/api/handoff", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
         await importState(dump);
       }
@@ -405,6 +408,8 @@ async function challengesScreen(token) {
   const ready = ["chrono-1705", "molecule-117"]
     .map((id) => list.find((c) => c.id === id && c.offers_open > 0 && !purchases.blocking(store, id)))
     .find(Boolean);
+  if (!ready) await sessionReady;
+  if (token !== state.view) return;
   if (ready) setRole("maintainer", "You are the maintainer: review a sealed report");
   show(
     el("h1", {}, ready?.id === "chrono-1705" ? "A timestamp changes when it is saved." : ready ? ready.challenge.title : "Challenges"),
@@ -414,7 +419,7 @@ async function challengesScreen(token) {
           el("p", { class: "buttons" }, el("a", { class: "button primary", href: `#/c/${encodeURIComponent(ready.id)}` }, `Review sealed report · ${shannonsToCkb(ready.challenge.price_shannons)} test CKB`)),
           el("p", { class: "small muted" }, "Testnet funds provided. No wallet required."),
         ]
-      : state.cfg.recordedRun
+      : state.cfg?.recordedRun
         ? el("p", { class: "buttons" }, el("a", { class: "button primary", href: "#/recorded" }, "See a recorded purchase"))
         : null,
     el("p", { class: "lede" }, "Try a stock challenge based on a public historical bug, or play both roles with your own challenge. A verified proof shows the rule fails on the old revision. Buying the report delivers the key for a separate browser replay."),
@@ -639,7 +644,7 @@ async function probe(paymentHash) {
   try {
     return { known: "found", payment: await state.node.getPayment("0x" + paymentHash) };
   } catch (e) {
-    return { known: isNotFound(e) ? "missing" : "unknown", error: e };
+    return { known: nodeModule.isNotFound(e) ? "missing" : "unknown", error: e };
   }
 }
 
@@ -1174,6 +1179,11 @@ async function route() {
   try {
     const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
     if (parts[0]) {
+      if (!(await sessionReady) || token !== state.view) return;
+      startBrowserNode();
+      state.verifierReady ??= loadVerifier(state.cfg.wasmEntry).catch((e) => {
+        state.verifierError = e.message;
+      });
       await state.verifierReady;
       if (token !== state.view) return;
     }
@@ -1203,19 +1213,8 @@ async function route() {
   }
 }
 
-async function boot() {
-  document.getElementById("evidence-close").addEventListener("click", () => closeEvidence());
-  document.addEventListener("keydown", (e) => e.key === "Escape" && closeEvidence());
-  try {
-    [state.cfg, state.maintainer] = await Promise.all([getJson("/api/config"), getJson("/api/demo-maintainer-key")]);
-  } catch (e) {
-    setNodeStatus("fail", `The Proofdesk server is not answering: ${e.message}`);
-    return;
-  }
-  state.verifierReady = loadVerifier(state.cfg.wasmEntry).catch((e) => {
-    state.verifierError = e.message;
-  });
-
+function startBrowserNode() {
+  if (state.nodeStarted) return;
   let nodeOk;
   let nodeFail;
   state.nodeStarted = new Promise((ok, fail) => ((nodeOk = ok), (nodeFail = fail)));
@@ -1248,8 +1247,27 @@ async function boot() {
       await new Promise(() => {}); // hold the lock for the life of the tab
     });
   }
+}
+
+async function boot() {
+  document.getElementById("evidence-close").addEventListener("click", () => closeEvidence());
+  document.addEventListener("keydown", (e) => e.key === "Escape" && closeEvidence());
+  sessionReady = Promise.all([getJson("/api/config"), getJson("/api/demo-maintainer-key")]).then(
+    ([cfg, maintainer]) => {
+      state.cfg = cfg;
+      state.maintainer = maintainer;
+      return true;
+    },
+    (e) => {
+      setNodeStatus("fail", `The Proofdesk server is not answering: ${e.message}`);
+      return false;
+    },
+  );
   window.addEventListener("hashchange", route);
-  route();
+  // Show the catalogue before downloading the browser node. A deep link starts it
+  // immediately in route() so its checks can wait on the same startup promise.
+  await route();
+  if (await sessionReady) startBrowserNode();
 }
 
 // Exposed for the tests in test/ui and test/e2e.

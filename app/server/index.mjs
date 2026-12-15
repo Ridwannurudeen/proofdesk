@@ -27,6 +27,7 @@ const TYPES = {
   ".woff2": "font/woff2",
   ".txt": "text/plain; charset=utf-8",
 };
+const CACHEABLE_TYPES = new Set([".js", ".mjs", ".css", ".wasm", ".svg", ".woff2"]);
 const MAX_BODY = 2 * 1024 * 1024;
 
 export async function createApp(cfg, { admin = null } = {}) {
@@ -168,7 +169,9 @@ export async function createApp(cfg, { admin = null } = {}) {
       return send(res, 404, "text/plain", "not found");
     }
     if (!st.isFile()) return send(res, 404, "text/plain", "not found");
-    send(res, 200, TYPES[path.extname(file)] ?? "application/octet-stream", fs.readFileSync(file));
+    const ext = path.extname(file);
+    const cache = CACHEABLE_TYPES.has(ext) ? { "Cache-Control": "public, max-age=300" } : {};
+    send(res, 200, TYPES[ext] ?? "application/octet-stream", fs.readFileSync(file), cache);
   }
 
   function wasmEntry() {
@@ -497,7 +500,7 @@ export async function createApp(cfg, { admin = null } = {}) {
     }
     if (get && (p === "/" || p === "/index.html")) return serveFile(res, path.resolve(cfg.webDir), "index.html");
     if (get && p === "/verify.html") return serveFile(res, path.resolve(cfg.webDir), "verify.html");
-    if (get && /^\/(js|css|admin)\//.test(p)) return serveFile(res, path.resolve(cfg.webDir), p.slice(1));
+    if (get && /^\/(js|css|admin|vendor-bundle)\//.test(p)) return serveFile(res, path.resolve(cfg.webDir), p.slice(1));
     return json(res, 404, { error: "not found" });
   }
 
