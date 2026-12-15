@@ -190,6 +190,26 @@ test("preflight reports a hub that does not return node_info", async (t) => {
   });
 });
 
+test("the browser node fits the throttled offer budget and keeps its exact module bytes", async (t) => {
+  const { cfg } = await setup(t);
+  const { server } = await createApp(cfg);
+  const url = await listen(t, server) + "/vendor/fiber-js.js";
+  const source = fs.readFileSync(path.join(cfg.nodeModules, "@nervosnetwork", "fiber-js", "dist", "index.js"));
+  for (const encoding of ["gzip, deflate, br, zstd", "identity", "gzip;q=0, identity"]) {
+    const response = await fetch(url, { headers: { "Accept-Encoding": encoding } });
+    const compressed = encoding.startsWith("gzip,");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-encoding"), compressed ? "gzip" : null);
+    assert.equal(response.headers.get("vary"), "Accept-Encoding");
+    assert.equal(response.headers.get("cache-control"), "public, max-age=300");
+    if (compressed) {
+      const size = Number(response.headers.get("content-length"));
+      assert.ok(size > 0 && size < 200000 * 45, "leave 15 seconds of the 60 second route budget for other work");
+    }
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), source);
+  }
+});
+
 test("smoke checks the real app and WASM with GET only, and rejects a damaged signature", async (t) => {
   const { cfg, dirs } = await setup(t);
   const { server } = await createApp(cfg);

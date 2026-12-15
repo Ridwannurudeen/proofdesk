@@ -7,6 +7,8 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import { COMPRESSED_PUBKEY, loadConfig } from "./config.mjs";
 import { Hub } from "./hub.mjs";
 import { Pool, RateLimit, clientKey } from "./pool.mjs";
@@ -29,6 +31,7 @@ const TYPES = {
 };
 const CACHEABLE_TYPES = new Set([".js", ".mjs", ".css", ".wasm", ".svg", ".woff2"]);
 const MAX_BODY = 2 * 1024 * 1024;
+const compress = promisify(gzip);
 
 export async function createApp(cfg, { admin = null } = {}) {
   const hub = new Hub(cfg.hubRpc);
@@ -270,6 +273,7 @@ export async function createApp(cfg, { admin = null } = {}) {
     return /^application\/json\b/i.test(req.headers["content-type"] ?? "");
   };
 
+  let compressedFiber;
   async function route(req, res) {
     const url = new URL(req.url, "http://localhost");
     const p = url.pathname;
@@ -499,7 +503,15 @@ export async function createApp(cfg, { admin = null } = {}) {
 
     if (get && p.startsWith("/wasm/")) return serveFile(res, path.resolve(cfg.wasmDir), p.slice(6));
     if (get && p === "/vendor/fiber-js.js") {
-      return serveFile(res, path.join(cfg.nodeModules, "@nervosnetwork", "fiber-js", "dist"), "index.js");
+      const dir = path.join(cfg.nodeModules, "@nervosnetwork", "fiber-js", "dist");
+      res.setHeader("Vary", "Accept-Encoding");
+      const encodings = (req.headers["accept-encoding"] ?? "").toLowerCase().split(",");
+      if (!encodings.some((value) => value.trim() === "gzip")) return serveFile(res, dir, "index.js");
+      compressedFiber ??= compress(fs.readFileSync(path.join(dir, "index.js")));
+      const body = await compressedFiber;
+      return send(res, 200, TYPES[".js"], body, {
+        "Cache-Control": "public, max-age=300", "Content-Encoding": "gzip", "Content-Length": body.length,
+      });
     }
     if (get && p.startsWith("/vendor/yaml/")) {
       return serveFile(res, path.join(cfg.nodeModules, "yaml", "browser"), p.slice("/vendor/yaml/".length));
