@@ -11,10 +11,20 @@ name: Hosted check
           - read
           - buy
           - visitor
+          - states
       spend:
         description: Allow testnet spending for buy or visitor
         type: boolean
         default: false
+      expect_state:
+        description: Expected hosting state A, B, C or D (states mode only)
+        type: choice
+        default: A
+        options:
+          - A
+          - B
+          - C
+          - D
       url:
         description: Hosted site root URL
         type: string
@@ -52,10 +62,13 @@ jobs:
           HOSTED_URL: ${{ inputs.url }}
           HOSTED_MODE: ${{ inputs.mode }}
           HOSTED_SPEND: ${{ inputs.spend && '1' || '' }}
+          EXPECT_STATE: ${{ inputs.expect_state }}
+          HOSTED_MODE_RUN: ${{ inputs.mode }}
         run: |
           log="$RUNNER_TEMP/hosted-journey.log"
           status=0
-          node test/e2e/hosted-journey.mjs 2>&1 | tee "$log" || status=$?
+          if [ "$HOSTED_MODE_RUN" = states ]; then script=test/e2e/states-journey.mjs; else script=test/e2e/hosted-journey.mjs; fi
+          node "$script" 2>&1 | tee "$log" || status=$?
           {
             printf '### Hosted journey timings\n\n'
             sed -nE '/^(PASS|WARN|FAIL) /s/^/    /p' "$log"
