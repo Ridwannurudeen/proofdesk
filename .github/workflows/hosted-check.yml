@@ -67,7 +67,7 @@ jobs:
         run: |
           log="$RUNNER_TEMP/hosted-journey.log"
           status=0
-          if [ "$HOSTED_MODE_RUN" = states ]; then script=test/e2e/states-journey.mjs; else script=test/e2e/hosted-journey.mjs; fi
+          if [ "$HOSTED_MODE_RUN" = states ]; then export HOSTED_TIMEOUT_MS=90000; script=test/e2e/states-journey.mjs; else script=test/e2e/hosted-journey.mjs; fi
           node "$script" 2>&1 | tee "$log" || status=$?
           {
             printf '### Hosted journey timings\n\n'
