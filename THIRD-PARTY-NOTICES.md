@@ -4399,3 +4399,7 @@ consider it more useful to permit linking proprietary applications with the
 library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.
 ```
+
+## Interface typeface
+
+Proofdesk includes the unmodified Public Sans Regular and SemiBold WOFF2 assets from the [upstream v2.001 release](https://github.com/uswds/public-sans/releases/tag/v2.001). Copyright 2015 The Public Sans Project Authors. See the [SIL Open Font License 1.1](app/web/css/fonts/PublicSans-OFL.txt). Both files are served from the same origin; the interface does not use a font CDN.

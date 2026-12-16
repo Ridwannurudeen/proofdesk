@@ -56,7 +56,7 @@ const stubs = new Map([
   ["/js/kit.js", 'export const downloadKit=()=>{throw Error("not part of this test");};'],
   ["/js/regression.js", 'export const regressionTest=()=>{throw Error("not part of this test");};'],
 ]);
-const staticPaths = new Set(["/css/proofdesk.css", "/js/app.js", "/js/route.js", "/js/util.js", "/js/purchases.js", "/js/rehearsal.js", "/css/rehearsal.css"]);
+const staticPaths = new Set(["/css/proofdesk.css", "/css/review-desk.css", "/css/fonts/PublicSans-Regular.woff2", "/css/fonts/PublicSans-SemiBold.woff2", "/js/app.js", "/js/route.js", "/js/util.js", "/js/purchases.js", "/js/rehearsal.js", "/css/rehearsal.css"]);
 
 let browser;
 before(async () => {
@@ -74,7 +74,7 @@ function defer() {
 }
 
 async function fixture(t, options = {}) {
-  const { mobile = false, width = mobile ? 375 : 1100, homepage = false, omitCheck = null, previousIntent = false, ...controls } = options;
+  const { mobile = false, width = mobile ? 375 : 1100, homepage = false, omitCheck = null, previousIntent = false, blockSampleCrypto = false, ...controls } = options;
   const ctx = await browser.newContext({
     offline: true,
     serviceWorkers: "block",
@@ -93,7 +93,8 @@ async function fixture(t, options = {}) {
   });
   page.on("pageerror", e => errors.push(e.message));
   page.setDefaultTimeout(4000);
-  await ctx.addInitScript(({omitted,existing}) => {
+  await ctx.addInitScript(({omitted,existing,blockCrypto}) => {
+    if (blockCrypto) crypto.subtle.importKey=async()=>{throw Error("sample algorithm unavailable");};
     const gate = () => {
       let release;
       const promise = new Promise(ok => {release=ok;});
@@ -107,7 +108,7 @@ async function fixture(t, options = {}) {
       offer_id:"previous-wording-example",challenge_id:"report-counter",
       payment_hash:"prior-inert-hash",state:"intent",created_at:"2026-01-01T12:00:00.000Z",
     }));
-  },{omitted:omitCheck,existing:previousIntent});
+  },{omitted:omitCheck,existing:previousIntent,blockCrypto:blockSampleCrypto});
   await ctx.route("**/*", async r => {
     const req = r.request();
     const url = new URL(req.url());
@@ -126,7 +127,7 @@ async function fixture(t, options = {}) {
       if (stubs.has(reqPath)) return complete(stubs.get(reqPath), "text/javascript");
       if (staticPaths.has(reqPath)) {
         return complete(await readFile(new URL("../../web" + reqPath, import.meta.url)),
-          reqPath.startsWith("/css/") ? "text/css" : "text/javascript");
+          reqPath.endsWith(".woff2") ? "font/woff2" : reqPath.endsWith(".css") ? "text/css" : "text/javascript");
       }
       if (reqPath === "/favicon.ico") return complete("", "text/plain", 204);
       if (reqPath === "/api/config") return json({hubFeePpm:0});
@@ -329,7 +330,7 @@ test("a click cannot survive navigation during the last balance check", async t 
 
 async function reviewLayout(page) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  for (const el of await page.locator(".practice-preview .button, .payment-buttons button:visible").all()) {
+  for (const el of await page.locator(".work-desk button:visible, .payment-buttons button:visible").all()) {
     const rect = await el.boundingBox();
     assert.ok(rect && rect.height >= 44 && rect.width >= 44);
   }
@@ -354,33 +355,59 @@ async function snap(page, name) {
   }
 }
 
-test("the first screen gives a concrete practice case without starting a channel", async t => {
+test("the work desk checks actual sample evidence without a channel, at all three widths", async t => {
   for (const width of [320,375,1440]) {
     const {page,stats,signals} = await fixture(t,{width,mobile:width<500,homepage:true});
-    const practice = page.getByRole("region",{name:"Try a report without paying"});
-    await page.getByRole("heading",{name:"Verify the evidence. Then decide."}).waitFor();
-    await practice.getByText("1 report",{exact:true}).waitFor();
-    await practice.getByText("Offline practice",{exact:true}).waitFor();
-    await practice.getByText(/keep both plural labels unchanged/i).waitFor();
+    const desk = page.getByRole("region",{name:"Release summary counter"});
+    await desk.getByText("Practice case · simulated issue",{exact:true}).waitFor();
+    await desk.getByText("Use the singular only for one report.",{exact:true}).waitFor();
     await page.getByRole("region",{name:"Testnet catalogue"}).getByText(/No new sealed report/).waitFor();
-    assert.equal(await page.locator(".intro .primary").count(),1);
-    await practice.getByText(/No account, payment or wallet/).waitFor();
-    const jump = practice.getByRole("link",{name:"Try the offline example"});
-    assert.equal(await jump.getAttribute("href"),"/rehearsal.html");
+    const action = desk.getByRole("button",{name:"Check sample evidence"});
+    const standalone = desk.getByRole("link",{name:"Open standalone practice"});
+    const status = page.locator("#qa-check-status");
+    const table = desk.getByRole("table",{name:"Release counter comparison"});
+    assert.equal(await standalone.getAttribute("href"),"/rehearsal.html");
+    assert.equal(await action.isEnabled(),true);
+    assert.equal(await table.getByText("Not run",{exact:true}).count(),6);
+    assert.equal(await table.locator("[data-match]").count(),0);
+    const rect = await action.boundingBox();
+    assert.ok(rect && rect.y+rect.height<=(width<500?812:920), "primary action in the first viewport");
     await reviewLayout(page);
     await page.waitForLoadState("networkidle");
+    await page.evaluate(() => document.fonts.ready);
+    assert.equal(await page.evaluate(() => [...document.fonts].some(f=>f.family==="Public Sans" && f.status==="loaded")),true);
     assert.equal(stats.nodeLoads,0,"no Fiber node module on a fresh catalogue");
-    assert.equal(await page.evaluate(() => window.paymentFixture.verifying??0),0,"no offer verifier initialization on a fresh catalogue");
-    if(width!==320)await snap(page,"home-"+width);
-    await jump.focus();
-    assert.equal(await jump.evaluate(e=>document.activeElement===e),true);
-    await page.keyboard.press("Enter");
+    assert.equal(await page.evaluate(() => window.paymentFixture.verifying??0),0,"no offer verifier initialization");
+    if (width!==320) await snap(page,"desk-start-"+width);
+    if (width<500) await action.tap();
+    else {
+      await action.focus();
+      assert.equal(await action.evaluate(e=>document.activeElement===e),true);
+      await page.keyboard.press("Enter");
+    }
+    await status.filter({hasText:"Sample signature verified. Original 2/3, revised 3/3."}).waitFor();
+    await desk.getByText("Original 2/3 · Revised 3/3",{exact:true}).waitFor();
+    if (width===1440) assert.equal(await desk.getByRole("button",{name:"Check sample again"}).evaluate(el=>document.activeElement===el),true);
+    assert.equal(await table.locator("[data-match=false]").innerText(),"1 reports");
+    assert.equal(await table.locator("[data-match=true]").count(),5);
+    await reviewLayout(page);
+    if (width!==320) await snap(page,"desk-verified-"+width);
+    await standalone.click();
     await page.getByRole("heading",{name:/Check a one-letter fix/}).waitFor();
     assert.equal(stats.claims,0);
     assert.deepEqual(await signals(),{sends:0,records:0});
   }
 });
 
+test("the work desk never displays a verified result if the signature cannot be checked", async t => {
+  const {page,signals} = await fixture(t,{homepage:true,blockSampleCrypto:true});
+  const desk = page.getByRole("region",{name:"Release summary counter"});
+  await desk.getByRole("button",{name:"Check sample evidence"}).click();
+  await desk.getByText("The signature could not be checked in this browser.",{exact:true}).waitFor();
+  assert.equal(await desk.getByText("Sample signature verified",{exact:true}).count(),0);
+  assert.equal(await desk.locator("[data-match]").count(),0);
+  assert.deepEqual(await signals(),{sends:0,records:0});
+});
 test("the payment review shows the bounty, fee cap and maximum together on phone and desktop", async t => {
   for (const width of [320,375,1440]) {
     const {page,setup,pay,ready,signals} = await fixture(t,{width,mobile:width<500});

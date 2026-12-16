@@ -466,6 +466,100 @@ function closeEvidence(restoreFocus = true) {
 
 // ---------- screens ----------
 
+// One public wording fixture. It never uses the offer, wallet or payment code.
+function releaseQaDesk() {
+  const stateLine = el("p", { id: "qa-check-status", role: "status", "aria-atomic": "true" }, "Sample not checked");
+  const tally = el("span", { id: "qa-tally", class: "desk-tally" }, "Not run");
+  const labels = ["0 reports", "1 report", "2 reports"];
+  const out = labels.map(expected => {
+    const before = el("td", { class: "result-value" }, "Not run");
+    const after = el("td", { class: "result-value" }, "Not run");
+    return { before, after, row: el("tr", {}, el("th", { scope: "row" }, expected), before, after) };
+  });
+  const action = el("button", { type: "button", class: "primary desk-action", "aria-describedby": "qa-check-status", onclick: run }, "Check sample evidence");
+  async function run(event) {
+    if (!trustedPress(event, action)) return;
+    const keyboardFocus = event.detail === 0 && document.activeElement === action;
+    action.disabled = true;
+    stateLine.textContent = "Checking the sample signature…";
+    stateLine.dataset.result = "checking";
+    tally.textContent = "Not run";
+    for (const { before, after } of out) {
+      for (const cell of [before, after]) {
+        cell.textContent = "Not run";
+        delete cell.dataset.match;
+      }
+    }
+    try {
+      const { checkExample, signedExample, compareCounts } = await import("./rehearsal.js");
+      if (!await checkExample(signedExample)) {
+        stateLine.textContent = "Sample signature does not match. Comparison blocked.";
+        stateLine.dataset.result = "failed";
+        return;
+      }
+      if (!action.isConnected) return;
+      const rows = compareCounts();
+      let original = 0, revised = 0;
+      rows.forEach(({ before, after, expected }, i) => {
+        const row = out[i];
+        row.before.dataset.match = String(before === expected);
+        row.after.dataset.match = String(after === expected);
+        row.before.textContent = before;
+        row.after.textContent = after;
+        original += Number(before === expected);
+        revised += Number(after === expected);
+      });
+      tally.textContent = "Original " + original + "/" + rows.length + " · Revised " + revised + "/" + rows.length;
+      stateLine.textContent = "Sample signature verified. Original " + original + "/" + rows.length + ", revised " + revised + "/" + rows.length + ".";
+      stateLine.dataset.result = "verified";
+      action.textContent = "Check sample again";
+    } catch {
+      stateLine.textContent = "The signature could not be checked in this browser.";
+      stateLine.dataset.result = "failed";
+    } finally {
+      action.disabled = false;
+      if (keyboardFocus && action.isConnected && document.activeElement === document.body) action.focus({ preventScroll: true });
+    }
+  }
+  return el("section", { class: "work-desk", "aria-labelledby": "desk-title" },
+    el("header", { class: "desk-header" },
+      el("span", { class: "desk-area" }, "Work desk", el("span", { "aria-hidden": "true" }, "/"), el("code", {}, "QA-014")),
+      el("span", { class: "desk-mode" }, "Practice case · simulated issue"),
+    ),
+    el("div", { class: "desk-grid" },
+      el("section", { class: "desk-brief", "aria-label": "Release QA issue" },
+        el("h1", { id: "desk-title" }, "Release summary counter"),
+        el("p", { class: "desk-description" }, "Before merging a release fix, check that it corrects “1 reports” without changing the zero and plural cases."),
+        el("dl", { class: "desk-criteria" },
+          el("div", {}, el("dt", {}, "Acceptance rule"), el("dd", {}, "Use the singular only for one report.")),
+          el("div", {}, el("dt", {}, "Coverage"), el("dd", {}, "Zero, one and two reports")),
+        ),
+      ),
+      el("aside", { class: "desk-review", "aria-labelledby": "sample-review-title" },
+        el("h2", { id: "sample-review-title" }, "Review evidence"),
+        el("dl", { class: "desk-review-terms" },
+          el("div", {}, el("dt", {}, "Evidence"), el("dd", {}, "Signed sample")),
+          el("div", {}, el("dt", {}, "Payment"), el("dd", {}, "None")),
+          el("div", {}, el("dt", {}, "Wallet"), el("dd", {}, "Not required")),
+        ),
+        el("div", { class: "desk-check" }, stateLine, action),
+        el("a", { class: "desk-offline", href: "/rehearsal.html" }, "Open standalone practice"),
+        el("p", { class: "desk-boundary" }, "The included key verifies the sample data, not a contributor’s identity."),
+      ),
+      el("section", { class: "desk-evidence", "aria-labelledby": "sample-evidence-title" },
+        el("div", { class: "desk-evidence-head" },
+          el("h2", { id: "sample-evidence-title" }, "Regression evidence"), tally,
+        ),
+        el("table", { class: "desk-table", "aria-label": "Release counter comparison" },
+          el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Expected"), el("th", { scope: "col" }, "Original"), el("th", { scope: "col" }, "Revised"))),
+          el("tbody", {}, out.map(item => item.row)),
+        ),
+        el("p", { class: "desk-boundary" }, "Practice checks only these three public labels. No private report, proof of payment or Fiber connection."),
+      ),
+    ),
+  );
+}
+
 async function challengesScreen(token, list) {
   if (!list) {
     show(loading("Loading challenges…"));
@@ -513,45 +607,13 @@ async function challengesScreen(token, list) {
   if (paused) setRole(null, "You are a visitor: the payment desk is paused");
   else if (ready) setRole("maintainer", "You are the maintainer: review a sealed report");
   show(
-    el("section", { class: "intro product-intro" },
-      el("div", { class: "product-lede" },
-        el("p", { class: "context-label" }, "For open-source maintainers"),
-        el("h1", {}, "Verify the evidence. Then decide."),
-        el("p", { class: "lede" }, "Check a report against a clear rule before you pay. See what the evidence can establish, and what it cannot."),
-        el("p", { class: "product-practice-note" }, "Start with a free wording example. No wallet."),
-      ),
-      el("section", { class: "practice-preview", "aria-labelledby": "practice-title" },
-        el("div", { class: "ticket-head" },
-          el("span", { class: "ticket-ref" }, "Case 01 · Report counter"),
-          el("span", { class: "lane-tag practice-tag" }, "Offline practice"),
-        ),
-        el("h2", { id: "practice-title" }, "Try a report without paying"),
-        el("p", { class: "practice-rule" }, el("strong", {}, "Acceptance rule"),
-          "Use the singular for one report. Keep both plural labels unchanged."),
-        el("dl", { class: "practice-compare" },
-          el("div", {}, el("dt", {}, "Original"), el("dd", {}, "1 reports")),
-          el("div", {}, el("dt", {}, "Revised"), el("dd", {}, "1 report")),
-        ),
-        el("div", { class: "ticket-foot" },
-          el("p", { class: "trust" }, "Check a real sample signature. No account, payment or wallet."),
-          el("a", { class: "button primary", href: "/rehearsal.html" }, "Try the offline example"),
-        ),
-      ),
-    ),
-    el("section", { class: "workflow", "aria-labelledby": "workflow-title" },
-      el("h2", { id: "workflow-title" }, "From rule to report"),
-      el("ol", { class: "steps", "aria-label": "How it works" },
-        el("li", {}, el("strong", {}, "State the rule"), "Say exactly what the original version should do."),
-        el("li", {}, el("strong", {}, "Review the evidence"), "Check what the browser can establish before you decide."),
-        el("li", {}, el("strong", {}, "Confirm payment separately"), "Set up the channel first. Then choose Pay to confirm."),
-      ),
-    ),
+    releaseQaDesk(),
     el("section", { class: "market-panel", "aria-labelledby": "market-title" },
       el("div", { class: "section-heading" },
         el("h2", { id: "market-title" }, "Testnet catalogue"),
         el("span", { class: "lane-tag testnet-tag" }, "Fiber testnet"),
       ),
-      el("p", { class: "market-intro" }, "These published offers are separate from the offline practice case. Availability can change."),
+      el("p", { class: "market-intro" }, "Published offers use the Fiber testnet. The practice case above does not."),
       paused || !ready
         ? el("div", { class: "featured" },
             el("h3", {}, "Report availability"),
@@ -565,8 +627,7 @@ async function challengesScreen(token, list) {
             el("a", { class: "button primary", href: `#/c/${encodeURIComponent(ready.id)}` }, `Review the sealed report · ${shannonsToCkb(ready.challenge.price_shannons)} test CKB`),
             fee,
           ),
-      el("h3", { class: "catalogue-subhead" }, "Published challenges"),
-      cards.length ? el("ol", { class: "cards" }, cards) : el("p", { class: "small muted" }, "No challenges are published on this server yet."),
+      cards.length ? el("ol", { class: "cards", "aria-label": "Published challenges" }, cards) : null,
     ),
     el(
       "section",
@@ -689,7 +750,7 @@ async function purchaseScreen(token, challengeId, opts) {
   );
 
   show(
-    el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges"), " / ", ctx.challenge.title ?? challengeId),
+    el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Work desk"), " / ", ctx.challenge.title ?? challengeId),
     el("h1", {}, genuine ? "Review and pay" : "Altered offer"),
     state.verifierError ? el("div", { class: "notice buttons" }, "The proof verifier could not load. Payment is disabled.", retryButton()) : null,
     !ctx.buyer.held || strip0x(ctx.challenge.maintainer_pubkey) !== ctx.buyer.pubkey

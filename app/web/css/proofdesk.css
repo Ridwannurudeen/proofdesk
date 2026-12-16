@@ -116,50 +116,9 @@ ul.summary { display: flex; gap: 0.5rem 1.5rem; flex-wrap: wrap; }
 }
 
 
-/* Public practice ticket, process and actual testnet catalogue */
-.product-intro { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: stretch; gap: 1rem; margin-block: 2.4rem 1.1rem; }
-.product-lede, .practice-preview { min-width: 0; border-radius: 0.8rem; }
-.product-lede { background: var(--night); color: #fff; padding: clamp(1.35rem, 3.2vw, 2.65rem); display: flex; flex-direction: column; justify-content: center; }
-.context-label { margin: 0 0 .45rem; color: var(--ink-2); font-weight: 675; font-size: .79rem; letter-spacing: .025em; }
-.product-lede .context-label { color: #b7c8ec; }
-.product-intro h1 { font-size: clamp(2.15rem, 4.65vw, 3.9rem); line-height: 1.02; letter-spacing: -.055em; font-weight: 740; max-width: 12ch; }
-.product-lede .lede { color: #e4ecfc; line-height: 1.53; margin: .95rem 0; max-width: 43ch; }
-.product-practice-note { color: var(--night-soft); font-size: .88rem; margin: .55rem 0 0; }
-.practice-preview { display: flex; flex-direction: column; padding: clamp(1rem, 2.35vw, 1.8rem); background: var(--paper); border: 1px solid var(--rule); box-shadow: var(--card-shadow); }
-.ticket-head { display: flex; align-items: center; justify-content: space-between; gap: .45rem .8rem; flex-wrap: wrap; margin-bottom: .8rem; }
-.ticket-ref { font: 600 .78rem/1.4 var(--mono); color: var(--ink-2); }
-.lane-tag { margin: 0; border: 1px solid currentColor; border-radius: .26rem; display: inline-flex; align-items: center; padding: .18rem .43rem; font-size: .76rem; font-weight: 650; }
-.practice-tag { color: var(--green); background: var(--green-bg); }
-.testnet-tag { color: #244e96; background: #edf3fd; }
-.practice-preview h2 { margin: 0; font-size: clamp(1.37rem, 3vw, 1.92rem); line-height: 1.13; }
-.practice-rule { margin: .55rem 0 0; max-width: 53ch; }
-.practice-rule strong { display: block; font-size: .85rem; margin-bottom: .08rem; }
-.practice-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: .85rem 0; border: 1px solid var(--rule); border-radius: .4rem; background: #f5f8fc; }
-.practice-compare div { padding: .5rem .65rem; }
-.practice-compare div + div { border-inline-start: 1px solid var(--rule); }
-.practice-compare dt { color: var(--ink-2); font-size: .8rem; }
-.practice-compare dd { font: 1rem/1.45 var(--mono); margin: 0; }
-.practice-compare div:last-child dd { color: var(--green); font-weight: 700; }
-.ticket-foot { margin-top: auto; }
-.ticket-foot .primary { margin-top: .6rem; }
-.ticket-foot .trust { font-size: .83rem; }
-.button, button { border-radius: .4rem; }
-.workflow { margin-bottom: 1.2rem; }
-.workflow h2 { margin: 1.45rem 0 .65rem; }
-.workflow .steps { padding: 0; margin: 0; border: 0; gap: .75rem; }
-.workflow .steps li { border: 1px solid var(--rule); background: var(--paper); border-radius: .6rem; padding: .8rem .85rem .8rem 3.15rem; min-height: 5.2rem; }
-.workflow .steps li::before { left: .85rem; border-color: #bfceeb; color: #214782; background: #edf3fe; font: 650 .85rem/1.75rem var(--mono); }
-.market-panel { padding: clamp(1rem, 2vw, 1.6rem); margin-block: 1.45rem; border: 1px solid var(--rule); border-radius: .8rem; background: #f7faff; }
 .section-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: .6rem; flex-wrap: wrap; }
 .section-heading h2 { margin: 0; }
-.market-intro { margin: .48rem 0 .85rem; color: var(--ink-2); }
-.market-panel .featured { border-radius: .55rem; margin: .65rem 0 1rem; border-top: 1px solid var(--rule); }
-.market-panel .featured h3 { margin-top: 0; }
-.market-panel .featured .notice { margin-bottom: 0; }
-.market-panel .catalogue-subhead { margin: .4rem 0 .2rem; }
-.market-panel .featured .primary { width: auto; }
-.card, .checkpanel, .own-node, .side { border-radius: .6rem; }
-.side { background: var(--paper); border: 1px solid var(--rule); padding: .9rem 1rem; }
+.lane-tag { margin: 0; border: 1px solid currentColor; border-radius: .26rem; display: inline-flex; align-items: center; padding: .18rem .43rem; font-size: .76rem; font-weight: 650; }
 
 /* Keep evidence and consent visibly separate in the purchase review. */
 .review-grid { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, .88fr); gap: 1rem; align-items: start; margin-block: 1rem; }
@@ -188,16 +147,9 @@ ul.summary { display: flex; gap: 0.5rem 1.5rem; flex-wrap: wrap; }
 .review-panel .payment-progress { min-height: 2lh; margin: .6rem 0 0; }
 .pay .payment-buttons { gap: .45rem; }
 @media (max-width: 52rem) {
-  .product-intro, .review-grid { grid-template-columns: minmax(0, 1fr); }
-  .product-intro { margin-top: 1rem; gap: .65rem; }
-  .product-lede { padding: 1.18rem; }
-  .product-intro h1 { font-size: clamp(2.1rem, 7.7vw, 3.2rem); }
-  .product-lede .lede, .product-practice-note { margin: .68rem 0 0; }
-  .workflow .steps li { min-height: 0; }
-  .ticket-foot .primary { width: 100%; }
+  .review-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 28rem) {
-  .ticket-head { margin-bottom: .65rem; }
   .review-panel .payment-buttons button { width: 100%; }
   .colophon .rehearsal-link { display: flex; line-height: 1.3; }
 }

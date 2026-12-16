@@ -136,4 +136,4 @@ function mount() {
   reset();
 }
 
-if (typeof document !== "undefined") mount();
+if (typeof document !== "undefined" && document.getElementById("action") && document.getElementById("results")) mount();
