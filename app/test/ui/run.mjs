@@ -117,6 +117,9 @@ const cfg = loadConfig({
   PROOFDESK_HANDOFFS_PER_IP_HOUR: "3",
 });
 const { server } = await createApp(cfg);
+// Browsers ask for /favicon.ico on their own, outside the page's request events.
+let faviconRequests = 0;
+server.on("request", (req) => req.url.split("?")[0] === "/favicon.ico" && faviconRequests++);
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${server.address().port}`;
 const app = `${origin}/app`;
@@ -169,6 +172,22 @@ try {
     assert.deepEqual(appAssets, []);
     assert.equal(await page.evaluate(() => window.proofdesk), undefined);
     assert.equal(handoffs, 0);
+  });
+
+  await step("every page declares an inline icon, so the browser never asks for /favicon.ico", async () => {
+    for (const pathname of ["/", "/app", "/rehearsal.html", "/verify.html"]) {
+      const tab = await ctx.newPage();
+      tab.on("console", (m) => /Content Security Policy/i.test(m.text()) && cspViolations.push(`${pathname}: ${m.text()}`));
+      try {
+        await tab.goto(origin + pathname, { waitUntil: "load" });
+        const icon = await tab.evaluate(() => document.querySelector('link[rel="icon"]')?.getAttribute("href"));
+        assert.match(icon ?? "", /^data:image\/svg\+xml,/, `${pathname} has no inline icon`);
+        await tab.waitForTimeout(500);
+      } finally {
+        await tab.close();
+      }
+    }
+    assert.equal(faviconRequests, 0);
   });
 
   await step("a legacy /#/ bookmark forwards to the same route under /app", async () => {

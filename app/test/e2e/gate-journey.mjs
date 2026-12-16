@@ -29,6 +29,19 @@ const clean = (message) => String(message).replace(/\b(?:0x)?[a-f\d]{64,}\b/gi, 
     try { return new URL(url).pathname; } catch { return "[URL]"; }
   });
 const failed = ({ errors }) => errors.length > 0;
+// The in-tab Fiber node logs each failed send attempt at ERROR level, including the readiness
+// dry runs the app retries before it enables Pay. Before the Pay click no real payment exists.
+const fiberRouteLog = /^(?:%cERROR%c crates\/fiber-lib\/src\/(?:fiber|rpc)\/payment\.rs:\d+%c (?:build_payment_routes failed to build route: |Failed to send payment: SendPaymentError\("Failed to build route, |Can't find payment session\b|rpc request failed error="Send payment error: Failed to build route, )|ErrorObject \{ code: ServerError\(-32000\), message: "Send payment error: Failed to build route, )/;
+
+// Set aside Fiber route-build lines logged before the Pay click, and only when the app recorded a
+// readiness dry run that failed and then succeeded. Everything else still fails the session.
+export function setAsideReadinessLogs(result) {
+  if (!result.readinessRetried || result.consoleBeforePay == null) return;
+  const before = result.consoleErrors.slice(0, result.consoleBeforePay);
+  result.readinessLogs = before.filter((line) => fiberRouteLog.test(line));
+  result.consoleErrors = [...before.filter((line) => !fiberRouteLog.test(line)), ...result.consoleErrors.slice(result.consoleBeforePay)];
+  result.consoleBeforePay = null;
+}
 const round = (ms) => Math.round(ms * 10) / 10;
 
 async function json(base, pathname) {
@@ -102,7 +115,10 @@ async function setupPage(context, base, result, ckbRpc, fixture) {
   });
   page.on("pageerror", (error) => result.consoleErrors.push(clean(error.message)));
   page.on("console", (message) => {
-    if (message.type() === "error") result.consoleErrors.push(clean(message.text()));
+    if (message.type() !== "error") return;
+    // A resource failure names its URL only in the message location.
+    const source = /^Failed to load resource/.test(message.text()) ? message.location().url : "";
+    result.consoleErrors.push(clean(source ? `${message.text()} (${source})` : message.text()));
   });
   page.on("requestfailed", (request) => {
     // Navigations and closing a context can cancel an otherwise healthy request.
@@ -242,9 +258,17 @@ async function verifyOpened(page) {
   await page.waitForFunction(() => window.__pdTimings?.serverSettlementDone != null);
 }
 
-async function interrupted(page, open, close, result) {
+async function pressPay(page, result) {
   await setUpChannel(page);
-  await (await payEnabled(page)).click();
+  const action = await payEnabled(page);
+  result.readinessRetried = await page.evaluate(() => Object.values(window.__pdTimings?.channelReadiness?.dryRuns ?? {})
+    .some(({ first, success }) => Boolean(first?.error) && success != null && success.at > first.at));
+  result.consoleBeforePay = result.consoleErrors.length;
+  await action.click();
+}
+
+async function interrupted(page, open, close, result) {
+  await pressPay(page, result);
   // The app records paymentSent only after Fiber accepts the send or the
   // payment appears in a status lookup. The earlier sending mark is pre-RPC.
   await page.waitForFunction(() => window.__pdTimings?.paymentSent != null);
@@ -369,8 +393,7 @@ async function runSession(browser, base, result, ckbRpc, fixture, profile) {
       await openOffer(page, base, result);
       if (result.kind === "interrupted") result.verdict = await interrupted(page, open, close, result);
       else {
-        await setUpChannel(page);
-        await (await payEnabled(page)).click();
+        await pressPay(page, result);
         await verifyOpened(page);
       }
     }
@@ -400,6 +423,7 @@ async function runSession(browser, base, result, ckbRpc, fixture, profile) {
         result.errors.push(clean(error.message));
       }
     }
+    setAsideReadinessLogs(result);
     if (result.consoleErrors.length) result.errors.push("browser console errors");
     if (result.failedRequests.some(({ cancelled }) => !cancelled)) result.errors.push("failed requests");
     if (result.blockedRequests.length) result.errors.push("read-only guard blocked requests");
@@ -448,6 +472,9 @@ function reportText(report) {
       result.failedRequests.filter(({ cancelled }) => !cancelled).length, result.overflow.length, small.length,
       failed(result) ? "FAIL" : "PASS"].join(" | "));
     for (const error of [...result.errors, ...result.consoleErrors]) lines.push(`  ${label}: ${error}`);
+    if (result.readinessLogs?.length) {
+      lines.push(`  ${label}: ${result.readinessLogs.length} Fiber log line(s) from readiness dry runs retried before Pay, not counted`);
+    }
     for (const { method, path, error, cancelled } of result.failedRequests) {
       if (!cancelled) lines.push(`  ${label}: ${method} ${path} — ${error}`);
     }
