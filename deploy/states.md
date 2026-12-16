@@ -121,9 +121,11 @@ node deploy/build-fallback.mjs out-fallback "https://$SITE_HOST/app" "$APPROVED_
 node --test deploy/fallback.test.mjs
 ```
 
-The test uses Python 3 to extract the ZIP, Chrome to verify both sealed
-sample packages from the extracted files, and Node to run the synthetic
-comparison. It does not publish anything or check video playback.
+The test uses Python 3 to extract the ZIPs, Chrome to verify both sealed
+sample packages from the extracted files, and Node to run both the
+`chrono-1705` public replay kit and the synthetic comparison. The builder
+also verifies every written ZIP, entry hash, signed sample and offline
+replay at build time. The test does not publish anything or check video playback.
 
 After publication approval, serve the contents of `out-fallback/` at the
 root of the independent HTTPS origin. Keep its file layout, including
@@ -149,10 +151,14 @@ verification are the manual checks below.
    Leave nginx and both Fiber units up. From outside, expect the site
    to return an upstream error and the probe to report **D: App unavailable**.
 2. Open the independent landing page in a fresh browser. Confirm the
-   video plays from start to finish. Download both sample packages and
-   verify each in the hosted `verify.html`. Download and extract the
-   verifier ZIP. It includes the static verifier, signed challenges,
-   sample receipts, metadata, licences and a separate synthetic replay.
+   video plays from start to finish and confirm the repository link (when
+   configured) opens the source code and docs. As a manual check, confirm
+   that `/chrono-1705-replay-kit.zip` on the hosted fallback returns HTTP 200
+   with a ZIP content type (`application/zip`). Download both sample packages
+   and verify each in the hosted `verify.html`. Download and extract the
+   verifier ZIP (`proofdesk-verifier.zip`). It includes the static verifier,
+   signed challenges, sample receipts, metadata, licences,
+   `chrono-1705-replay-kit.zip` and the separate `synthetic-replay.zip`.
 3. With the app still down, serve the extracted static bundle locally with
    `python3 -m http.server 8765 --bind 127.0.0.1 --directory "$VERIFIER_DIR"`.
    On Windows use `python`. Visit `http://127.0.0.1:8765/verify.html`.
@@ -160,16 +166,25 @@ verification are the manual checks below.
    Expect **Challenge signature, proof and bindings verified** twice.
    The individual challenge and signature in `challenges/` also work
    with the corresponding receipt and metadata in `samples/<id>/`.
-4. Open `rehearsal.html` and choose **Try an altered copy** and **Check signature**.
+4. Download and extract `chrono-1705-replay-kit.zip`, then run
+   `node replay.mjs` in its directory with Node 22 or newer (no network
+   needed). Expect signature check PASS, input check PASS, old revision
+   FAILS, fixed revision PASSES and `Result: PASS (old fails, fixed passes)`.
+   This kit pairs the signed `chrono-1705` challenge with the repository's
+   public failing example (`prover/inputs/chrono-1705.bad.json`). The stock
+   programs reproduce real, already fixed historical bugs for demonstration
+   only, and this offline replay does not verify a payment, open a sealed
+   report or use Fiber.
+5. Open `rehearsal.html` and choose **Try an altered copy** and **Check signature**.
    Expect a mismatch that blocks comparison. Restore the original and check it.
    Download and extract `synthetic-replay.zip`, then open its HTML file offline
    or run `node replay.mjs` in its directory. The old label `1 reports` fails.
    The revised version passes all three counts. This synthetic wording example
    has an independent sample key. It is not a proof of payment or opening.
-5. Stop your temporary static server,
+6. Stop your temporary static server,
    start Proofdesk again with `sudo systemctl start proofdesk.service`,
    and repeat the smoke check.
 
 Say “The live site is unavailable. The video shows the Testnet run.
-You can verify both sealed samples and run a separate synthetic
-comparison locally.”
+You can verify both sealed samples, run the chrono-1705 public replay kit
+and run a separate synthetic comparison locally.”
