@@ -4,7 +4,7 @@ Proofdesk is a browser work desk for reviewing a narrow report before choosing w
 
 ## Public landing
 
-The public page at / is for a new visitor, not an operator. State who decides to buy a regression report and why they can inspect proof first. Show one verifiable public example before presenting the fuller mechanism. Make the primary action Open the work desk. Keep example verification local and label its limits.
+The public page at / is for a new visitor, not an operator. Start with a release decision and one interactive receipt before the explanation or role routes. Current visual direction: warm charcoal, ivory evidence, rose as the discrepancy signal, Newsreader for the editorial question and original depot artwork. The design takes cues from Taskmarket’s centered task and progression, without copying its branding or illustrations. Verify the sample is the first action; Open the work desk is the product path. Keep verification local and label its limits.
 
 The landing example is a fixed synthetic inventory export, not a private or paid report. It checks a bundled signature and calculates the original and revised outputs locally. The original drops a depot row and nine units; the revised output passes the three expected controls. The standalone work-desk exercise remains a separate wording example.
 

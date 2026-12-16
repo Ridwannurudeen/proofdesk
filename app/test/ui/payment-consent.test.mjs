@@ -56,7 +56,7 @@ const stubs = new Map([
   ["/js/kit.js", 'export const downloadKit=()=>{throw Error("not part of this test");};'],
   ["/js/regression.js", 'export const regressionTest=()=>{throw Error("not part of this test");};'],
 ]);
-const staticPaths = new Set(["/css/proofdesk.css", "/css/review-desk.css", "/css/landing.css", "/js/landing.js", "/js/release-qa.js", "/css/fonts/PublicSans-Regular.woff2", "/css/fonts/PublicSans-SemiBold.woff2", "/js/app.js", "/js/route.js", "/js/util.js", "/js/purchases.js", "/js/rehearsal.js", "/css/rehearsal.css"]);
+const staticPaths = new Set(["/css/proofdesk.css", "/css/review-desk.css", "/css/landing.css", "/css/fonts/Newsreader-Latin-Regular.woff2", "/js/landing.js", "/js/release-qa.js", "/css/fonts/PublicSans-Regular.woff2", "/css/fonts/PublicSans-SemiBold.woff2", "/js/app.js", "/js/route.js", "/js/util.js", "/js/purchases.js", "/js/rehearsal.js", "/css/rehearsal.css"]);
 
 let browser;
 before(async () => {
@@ -455,13 +455,17 @@ test("the lightweight home still resumes an existing intent without resending", 
 test("the public landing page explains the product and checks the public sample without app startup", async t => {
   for (const width of [320,375,1440]) {
     const {page,stats,signals} = await fixture(t,{width,mobile:width<500,entry:"/"});
-    await page.getByRole("heading",{level:1,name:"Verify a regression report before you pay for it."}).waitFor();
+    await page.getByRole("heading",{level:1,name:"Would you ship this release?"}).waitFor();
+    const headlineFont = await page.evaluate(async () => (await document.fonts.load('400 40px "Newsreader"')).some(font => font.status === "loaded"));
+    assert.equal(headlineFont,true);
     const mainCta = page.getByRole("link",{name:"Open the work desk"});
     assert.equal(await mainCta.getAttribute("href"),"/app");
     const cta = await mainCta.boundingBox();
     assert.ok(cta && cta.height>=44 && cta.y+cta.height<=(width<500?812:920));
     const sample = page.getByRole("region",{name:"Inventory export undercounts stock"});
     await sample.getByText("Preview outputs. The fixture has not been checked.").waitFor();
+    assert.equal(await sample.locator("#exhibit-results").isVisible(),false);
+    assert.equal(await sample.getByText("9 units missing",{exact:true}).isVisible(),true);
     assert.equal(await sample.locator("[data-match]").count(),0);
     const verify = sample.getByRole("button",{name:"Verify the sample"});
     const verifyBox = await verify.boundingBox();
@@ -471,7 +475,9 @@ test("the public landing page explains the product and checks the public sample 
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     if (width!==320) await snap(page,"landing-"+width);
     if(width<500) await verify.tap(); else { await verify.focus(); await page.keyboard.press("Enter"); }
-    await sample.getByText("Signed fixture verified. Old export misses 9 units and passes 1 of 3 checks. Fixed export passes 3 of 3.",{exact:true}).waitFor();
+    await sample.getByText("Sample signature verified against the included public key.",{exact:true}).waitFor();
+    await sample.getByText("Old export misses 9 units and passes 1 of 3 checks. Fixed export passes 3 of 3.",{exact:true}).waitFor();
+    assert.equal(await sample.locator("#exhibit-results").isVisible(),true);
     assert.deepEqual(await sample.locator("[data-match=false]").allTextContents(),["2","19"]);
     assert.deepEqual(await sample.getByRole("row",{name:/^Units exported/}).getByRole("cell").allTextContents(),["28","19","28"]);
     assert.equal(stats.claims,0); assert.equal(stats.nodeLoads,0); assert.equal(stats.appLoads,0); assert.equal(stats.apiReads,0);
@@ -480,6 +486,7 @@ test("the public landing page explains the product and checks the public sample 
       assert.equal(await sample.getByRole("button",{name:"Verify again"}).evaluate(el=>el===document.activeElement),true);
       await snap(page,"landing-checked-1440");
     }
+    if (width===375) await snap(page,"landing-checked-375");
     await mainCta.click();
     await page.getByRole("heading",{name:"Release summary counter",level:1}).waitFor();
     assert.equal(new URL(page.url()).pathname,"/app");
@@ -489,7 +496,7 @@ test("the public landing page explains the product and checks the public sample 
 
 test("legacy offer and maintainer bookmarks reach the work desk; editorial anchors do not", async t => {
   const {page,stats,pay} = await fixture(t,{entry:"/#how"});
-  await page.getByRole("heading",{name:"Know what you’re buying."}).waitFor();
+  await page.getByRole("heading",{name:/The proof is visible/}).waitFor();
   assert.equal(new URL(page.url()).hash,"#how");
   assert.equal(stats.appLoads,0);
   await page.goto(origin+"/#/maintainer");
@@ -508,6 +515,7 @@ test("the public sample never claims success when signature verification is unav
   const sample = page.getByRole("region",{name:"Inventory export undercounts stock"});
   await sample.getByRole("button",{name:"Verify the sample"}).click();
   await sample.getByText(/comparison remains unverified/i).waitFor();
+    assert.equal(await sample.locator("#exhibit-results").isVisible(),false);
   assert.equal(await sample.locator("[data-match]").count(),0);
   assert.equal(stats.nodeLoads+stats.appLoads+stats.apiReads+stats.claims,0);
   assert.deepEqual(await signals(),{sends:0,records:0});

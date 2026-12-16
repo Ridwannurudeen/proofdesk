@@ -16,7 +16,7 @@
   <header class="landing-header">
     <a class="brand" href="/">Proofdesk</a>
     <nav aria-label="Proofdesk navigation">
-      <a href="#evidence">Public example</a>
+      <a href="#evidence">The example</a>
       <a href="#how">How it works</a>
       <a class="portal" href="/app">Work desk</a>
     </nav>
@@ -24,55 +24,101 @@
   <main id="main">
     <section class="launch" aria-labelledby="landing-title">
       <div class="launch-lead">
-        <h1 id="landing-title">Verify a regression report before you pay for it.</h1>
-        <p>Maintainers set the rule. Contributors can show where an earlier release breaks it without showing the buyer the test case up front.</p>
-        <a class="button primary launch-cta" href="/app">Open the work desk <svg aria-hidden="true" focusable="false" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8h10m-3.8-3.8L12.5 8l-3.8 3.8"/></svg></a>
-        <p class="launch-note">The public example needs no wallet or payment. Purchases in the app use CKB testnet.</p>
+        <h1 id="landing-title">Would you ship this release?</h1>
+        <p>Verify a regression report before you pay. See if it matches your rule while the test case stays sealed.</p>
       </div>
+      <svg class="launch-art art-ledger" viewBox="0 0 250 242" aria-hidden="true" focusable="false">
+        <path class="art-trace" d="M7 208h39l26-25h42l17-19h104M24 221h110l16-15h72"/>
+        <path class="art-sheet" d="m22 114 79-31 99 32-76 35zM22 114v53l102 40v-57zM124 150l76-35v52l-76 40z"/>
+        <path class="art-fold" d="m22 138 102 40 76-36M72 96l102 34v50"/>
+        <path class="art-sheet alt" d="m61 59 81-33 86 31-82 35zM61 59v37l85 32V92zM146 92l82-35v39l-82 32z"/>
+        <path class="art-tape" d="m98 44 87 30v20l-16 7V84L81 51z"/>
+        <path class="art-fold" d="m39 157 45 18m78-54 31-14m-53 77 17-8"/>
+        <circle class="art-signal" cx="187" cy="146" r="3"/>
+      </svg>
+      <svg class="launch-art art-seal" viewBox="0 0 250 272" aria-hidden="true" focusable="false">
+        <path class="art-trace" d="M14 226h57l22-21h38l22-22h77M35 245h123l29-25h40"/>
+        <path class="art-sheet alt" d="m63 53 89-25 64 72-88 30zM63 53v73l65 76v-72zM128 130l88-30v70l-88 32z"/>
+        <path class="art-fold" d="m63 89 65 77 88-31M86 46l64 74v74"/>
+        <path class="art-sheet" d="m35 117 67-23 64 69-69 27zM35 117v37l62 73v-37zM97 190l69-27v36l-69 28z"/>
+        <path class="art-tape" d="m63 108 64 72v20l16-6v-21l-65-70z"/>
+        <path class="art-fold" d="m49 145 22 26m-26-14 14 17m60 31 25-11"/>
+        <circle class="art-signal" cx="207" cy="115" r="3"/>
+      </svg>
       <section id="evidence" class="launch-exhibit" aria-labelledby="example-title">
         <header class="exhibit-heading">
-          <h2 id="example-title">Inventory export undercounts stock</h2>
-          <span>Synthetic release QA</span>
+          <div><p class="exhibit-index">Release QA sample</p><h2 id="example-title">Inventory export undercounts stock</h2></div>
+          <span class="sample-type">Synthetic</span>
         </header>
         <p class="exhibit-context">Two depots carry the same item. The old export drops one depot’s 9 units.</p>
-        <p class="exhibit-rule"><strong>Acceptance rule</strong> Keep each depot row and preserve the unaffected item.</p>
+        <dl class="exhibit-figures">
+          <div><dt>Expected inventory</dt><dd>28 <small>units</small></dd></div>
+          <div class="exhibit-short"><dt>Old export <span>9 units missing</span></dt><dd>19 <small>units</small></dd></div>
+        </dl>
         <div class="exhibit-controls">
-          <button type="button" class="exhibit-action" id="landing-verify" aria-describedby="landing-status" disabled>Verify the sample</button>
+          <button type="button" class="exhibit-action" id="landing-verify" aria-describedby="landing-status" aria-controls="exhibit-results" disabled>Verify the sample</button>
           <p id="landing-status" role="status" aria-atomic="true">Preview outputs. The fixture has not been checked.</p>
         </div>
-        <table class="exhibit-table" aria-label="Inventory checks before and after the fix">
-          <thead><tr><th scope="col">Release check</th><th scope="col">Expected</th><th scope="col">Old</th><th scope="col">Fixed</th></tr></thead>
-          <tbody>
-            <tr><th scope="row">Depot rows</th><td>3</td><td>2</td><td>3</td></tr>
-            <tr><th scope="row">Units exported</th><td>28</td><td>19</td><td>28</td></tr>
-            <tr><th scope="row">Unaffected item</th><td>5 units</td><td>5 units</td><td>5 units</td></tr>
-          </tbody>
-        </table>
-        <p class="exhibit-disclosure">This verifies the signature on a public fixture, then runs the three checks locally. This sample has no sealed material or payment.</p>
+        <div id="exhibit-results" class="exhibit-results" hidden>
+          <p class="exhibit-summary" id="exhibit-summary"></p>
+          <p class="exhibit-rule"><strong>Acceptance rule</strong> Keep each depot row and preserve the unaffected item.</p>
+          <table class="exhibit-table" aria-label="Inventory checks before and after the fix">
+            <thead><tr><th scope="col">Release check</th><th scope="col">Expected</th><th scope="col">Old</th><th scope="col">Fixed</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Depot rows</th><td>3</td><td>2</td><td>3</td></tr>
+              <tr><th scope="row">Units exported</th><td>28</td><td>19</td><td>28</td></tr>
+              <tr><th scope="row">Unaffected item</th><td>5 units</td><td>5 units</td><td>5 units</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="exhibit-disclosure">This verifies a public fixture, then runs the checks in your browser. The sample has no wallet, payment or sealed material.</p>
         <noscript><p class="exhibit-disclosure">Enable JavaScript to check the fixture, or open the <a href="/rehearsal.html">separate wording practice</a>.</p></noscript>
       </section>
+      <nav class="launch-trail" aria-label="Explore Proofdesk">
+        <a href="#how">Before and after payment</a>
+        <a href="#limits">Testnet limits</a>
+        <a class="launch-cta" href="/app">Open the work desk <span aria-hidden="true">↗</span></a>
+      </nav>
     </section>
     <section class="mechanism" id="how" aria-labelledby="mechanism-title">
       <div class="mechanism-lead">
-        <h2 id="mechanism-title">Know what you’re buying.</h2>
-        <p>Review the evidence first. Setting up a channel does not pay for a report.</p>
+        <h2 id="mechanism-title">The proof is visible.<br>The report can stay sealed.</h2>
+        <p>One narrow claim is easier to review than a promise to fix an entire release.</p>
       </div>
       <dl class="mechanism-details">
         <div>
           <dt>Before payment</dt>
-          <dd>Review the signed rule, whether the proof matches it, who the payment is for, and the maximum testnet cost. The full reproduction can stay sealed from the buyer while they review the proof.</dd>
+          <dd>Review the signed rule, the proof against the original version, the payment recipient and the maximum testnet cost. The full reproduction can stay sealed from the buyer.</dd>
         </div>
         <div>
           <dt>After payment</dt>
-          <dd>In the testnet app, a successful Fiber payment supplies the key to open the report. The proof concerns the original version; checking a proposed fix is a separate step.</dd>
+          <dd>In the testnet app, a successful Fiber payment supplies the key to open the report. Checking a proposed fix is a separate step.</dd>
         </div>
       </dl>
     </section>
-    <div class="launch-footnote">
-      <p><strong>Testnet limits.</strong> The demo prover can see material submitted to it. Do not use the testnet desk for confidential work. The sample above is public and does not connect to Fiber.</p>
-      <a href="/rehearsal.html">Open standalone practice</a>
-    </div>
+    <section class="land-faq" id="limits" aria-labelledby="limits-title">
+      <div><h2 id="limits-title">Before you try it</h2><p>The public walkthrough and the testnet work desk are separate.</p></div>
+      <div class="land-questions">
+        <details>
+          <summary>Do I need a wallet to check the sample?</summary>
+          <p>No. It verifies the signature on public sample data with its included public key, then reruns the three checks. It does not start Fiber.</p>
+        </details>
+        <details>
+          <summary>What stays private?</summary>
+          <p>A paid report can stay sealed from the buyer until payment. The demo prover can see material submitted to it, so do not use the testnet desk for confidential work. This public sample contains no sealed material.</p>
+        </details>
+        <details>
+          <summary>Does setting up a payment channel pay for a report?</summary>
+          <p>No. Setup prepares a channel. Payment is a separate confirmation in the testnet app using test CKB.</p>
+        </details>
+      </div>
+    </section>
+    <section class="land-close" aria-labelledby="land-close-title">
+      <div><h2 id="land-close-title">Review a report before you buy it.</h2><p>Open the testnet app, or try the separate signed wording example offline.</p></div>
+      <div class="land-close-links"><a class="button" href="/app">Review a report</a><a href="/rehearsal.html">Standalone practice</a></div>
+    </section>
   </main>
+
   <footer class="landing-footer">
     <a class="brand" href="/">Proofdesk</a>
     <span>Regression evidence for software maintainers.</span>
