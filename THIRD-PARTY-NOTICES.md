@@ -27,7 +27,7 @@ Thanks to Nervos and the Fiber contributors for the payment network and to the R
 
 ## External infrastructure
 
-- **Fiber native node, `fnn` v0.10.1.** Proofdesk uses the Testnet release from [Nervos Fiber](https://github.com/nervosnetwork/fiber) for the operator and researcher nodes. The binary is used by the deployment and is not redistributed in the repository. The native release's licence text and holder line are unverified here. The checked locations were the repository, handoff and accessible Cargo checkouts. See the [deployment guide](deploy/README.md).
+- **Fiber native node, `fnn` v0.10.1.** Proofdesk uses the Testnet release from [Nervos Fiber](https://github.com/nervosnetwork/fiber) for the operator and researcher nodes. The binary is used by the deployment and is not redistributed in the repository. The [upstream v0.10.1 licence](https://github.com/nervosnetwork/fiber/blob/v0.10.1/LICENSE) is MIT, Copyright (c) 2024-2026 Nervos Foundation. This identifies the tagged source, not a byte-for-byte review of the deployed binary. See the [deployment guide](deploy/README.md).
 - **CKB testnet.** The Nervos CKB test network is the chain used by the Fiber demo. It is an external network, so there is no CKB node version, package licence or copyright line for the network connection itself. CKB libraries in Proofdesk's dependency set have their own entries. See the [protocol walkthrough](docs/how-it-works.md).
 - **RISC Zero tooling.** The [prover guide](prover/README.md) describes the external `r0vm` executable for CPU proving through IPC and RISC Zero's guest Docker image for reproducible builds. The Rust inventory covers the locked crates. Exact distribution notices for separately installed tooling and the guest build image are unverified here.
 
@@ -44,30 +44,30 @@ Each row identifies a path under `app/node_modules/` and the files at that path.
 | `@nervosnetwork/ckb-sdk-utils` | 0.109.5 | MIT | Copyright (c) 2019 - 2022 Nervos Foundation | `LICENSE` |
 | `@nervosnetwork/ckb-sdk-utils/node_modules/tslib` | 2.3.1 | 0BSD | Copyright (c) Microsoft Corporation. | `CopyrightNotice.txt`, `LICENSE.txt` |
 | `@nervosnetwork/ckb-types` | 0.109.5 | MIT | Copyright (c) 2019 - 2022 Nervos Foundation | `LICENSE` |
-| `@nervosnetwork/fiber-js` | 0.10.1 | MIT | Unverified in npm archive | `package.json` |
+| `@nervosnetwork/fiber-js` | 0.10.1 | MIT | Copyright (c) 2024-2026 Nervos Foundation | `package.json`, [pinned source licence](https://github.com/nervosnetwork/fiber/blob/d9b6bbd74faf5b168244e3ddea5b6762a04e0a71/LICENSE) |
 | `@noble/ciphers` | 2.5.0 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com)<br>Copyright (c) 2016 Thomas Pornin | `LICENSE` |
 | `@noble/curves` | 2.5.0 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com) | `LICENSE` |
 | `@noble/hashes` | 2.5.0 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com) | `LICENSE` |
 | `@types/node` | 22.7.5 | MIT | Copyright (c) Microsoft Corporation. | `LICENSE` |
-| `@typescript/typescript-aix-ppc64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-darwin-arm64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-darwin-x64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-freebsd-arm64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-freebsd-x64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-linux-arm` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-linux-arm64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-linux-loong64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-linux-mips64el` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-linux-ppc64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-linux-riscv64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-linux-s390x` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-linux-x64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-netbsd-arm64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-netbsd-x64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-openbsd-arm64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-openbsd-x64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-sunos-x64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
-| `@typescript/typescript-win32-arm64` | 7.0.2 | Apache-2.0 | Unverified | Lockfile metadata only |
+| `@typescript/typescript-aix-ppc64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-darwin-arm64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-darwin-x64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-freebsd-arm64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-freebsd-x64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-linux-arm` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-linux-arm64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-linux-loong64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-linux-mips64el` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-linux-ppc64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-linux-riscv64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-linux-s390x` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-linux-x64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-netbsd-arm64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-netbsd-x64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-openbsd-arm64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-openbsd-x64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-sunos-x64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
+| `@typescript/typescript-win32-arm64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
 | `@typescript/typescript-win32-x64` | 7.0.2 | Apache-2.0 | `package.json` credits Microsoft Corp. No standalone holder line found in `LICENSE`. | `LICENSE`, `NOTICE.txt` |
 | `abitype` | 0.8.7 | MIT | Copyright (c) 2022-present weth, LLC | `LICENSE` |
 | `aes-js` | 4.0.0-beta.5 | MIT | Copyright (c) 2022 Richard Moore | `LICENSE.txt` |
@@ -100,7 +100,7 @@ Each row identifies a path under `app/node_modules/` and the files at that path.
 | `string_decoder` | 1.4.0 | MIT | Copyright Node.js contributors. All rights reserved.<br>Copyright Joyent, Inc. and other Node contributors. All rights reserved. | `LICENSE` |
 | `tr46` | 0.0.3 | MIT | Unverified | `package.json` |
 | `tslib` | 2.9.1 | 0BSD | Copyright (c) Microsoft Corporation. | `CopyrightNotice.txt`, `LICENSE.txt` |
-| `type-fest` | 4.6.0 | (MIT OR CC0-1.0) | Unverified | `package.json`, `README.md` |
+| `type-fest` | 4.6.0 | (MIT OR CC0-1.0) | Copyright (c) Sindre Sorhus | `package.json`, [pinned MIT notice](https://github.com/sindresorhus/type-fest/blob/017bf38ebb52df37c297324d97bcc693ec22e920/license-mit) |
 | `typescript` | 7.0.2 | Apache-2.0 | `package.json` credits Microsoft Corp. No standalone holder line found in `LICENSE`. | `LICENSE`, `NOTICE.txt` |
 | `uint8array-extras` | 1.6.0 | MIT | Copyright (c) Sindre Sorhus  (https://sindresorhus.com) | `license` |
 | `uncrypto` | 0.1.3 | MIT | Copyright (c) Pooya Parsa | `LICENSE` |
@@ -112,10 +112,10 @@ Each row identifies a path under `app/node_modules/` and the files at that path.
 | `yaml` | 2.9.1 | ISC | Copyright Eemeli Aro | `LICENSE` |
 | `typescript/vendor/vscode-jsonrpc` | 9.0.0 | MIT | Copyright (c) Microsoft Corporation<br>All rights reserved. | `License.txt`, `package.json` |
 
-### Unverified npm notices
+### npm source checks and remaining gaps
 
-- Exact-version licence texts are absent from the installed packages and the integrity-matched npm cache archives for `@ckb-ccc/core`, `@nervosnetwork/fiber-js`, `tr46` and `type-fest`. The table gives their verified manifest identifiers. Package author fields alone do not establish copyright.
-- The 19 TypeScript platform packages marked “Lockfile metadata only” are absent from `app/node_modules/@typescript/` and the local integrity-addressed npm cache. Their own text, holder and NOTICE contents are unverified. The installed Windows x64 package has the same `LICENSE` and `NOTICE.txt` as `typescript` 7.0.2.
+- Exact-version licence texts are absent from the installed packages and the integrity-matched npm cache archives for `@ckb-ccc/core`, `@nervosnetwork/fiber-js`, `tr46` and `type-fest`. The npm registry integrity fields matched the project lockfile for these four versions. For Fiber and type-fest, the table links to the licence files at the commits identified by the published versions. The other two holder lines remain unverified. Package author fields alone do not establish copyright.
+- All 20 locked TypeScript platform variants report Apache-2.0 in npm registry metadata, with matching integrity fields and a [shared source revision](https://github.com/microsoft/typescript-go/tree/2bd066d87f5bafd315be9f40889d0a60b9e58e0b). The installed Windows x64 variant includes the same `LICENSE` and `NOTICE.txt` as `typescript` 7.0.2. The remaining 19 variants, marked “Registry metadata only”, were not installed; their individual notices were not inspected.
 - A standalone copyright line is unverified for `jsbi` in its `LICENSE` and manifest. The TypeScript package metadata identifies Microsoft Corp., and its NOTICE identifies holders for included third-party material.
 
 ## Browser assets
@@ -131,11 +131,11 @@ The only third-party file tracked under `app/web/` is the YAML bundle. The Fiber
 
 ### Embedded Fiber WASM evidence
 
-The npm cache metadata pins the published package to Fiber commit `d9b6bbd74faf5b168244e3ddea5b6762a04e0a71`. The integrity-matched npm tarball does not contain the worker manifests or the upstream Rust lockfile. The package source names the imports `fiber-wasm` and `fiber-wasm-db-worker` with wildcard versions. The larger module also contains the matching short Fiber revision. Embedded source paths identify the local components `fiber-json-types`, `fiber-lib`, `fiber-store`, `fiber-types`, `fiber-wasm`, `fiber-wasm-db-common` and `fiber-wasm-db-worker`. Their individual versions and terms are unverified.
+The npm cache metadata pins the published package to Fiber commit `d9b6bbd74faf5b168244e3ddea5b6762a04e0a71`. The integrity-matched npm tarball does not contain the worker manifests or the upstream Rust lockfile. The package source names the imports `fiber-wasm` and `fiber-wasm-db-worker` with wildcard versions. The larger module also contains the matching short Fiber revision. Embedded source paths identify the local components `fiber-json-types`, `fiber-lib`, `fiber-store`, `fiber-types`, `fiber-wasm`, `fiber-wasm-db-common` and `fiber-wasm-db-worker`. The [pinned workspace manifest](https://github.com/nervosnetwork/fiber/blob/d9b6bbd74faf5b168244e3ddea5b6762a04e0a71/Cargo.toml) sets the licence to MIT. The seven component manifests inherit it: [`fiber-json-types`](https://github.com/nervosnetwork/fiber/blob/d9b6bbd74faf5b168244e3ddea5b6762a04e0a71/crates/fiber-json-types/Cargo.toml) 0.10.1, [`fiber-lib`](https://github.com/nervosnetwork/fiber/blob/d9b6bbd74faf5b168244e3ddea5b6762a04e0a71/crates/fiber-lib/Cargo.toml) 0.10.1, [`fiber-store`](https://github.com/nervosnetwork/fiber/blob/d9b6bbd74faf5b168244e3ddea5b6762a04e0a71/crates/fiber-store/Cargo.toml) 0.10.1, [`fiber-types`](https://github.com/nervosnetwork/fiber/blob/d9b6bbd74faf5b168244e3ddea5b6762a04e0a71/crates/fiber-types/Cargo.toml) 0.10.1, [`fiber-wasm`](https://github.com/nervosnetwork/fiber/blob/d9b6bbd74faf5b168244e3ddea5b6762a04e0a71/crates/fiber-wasm/Cargo.toml) 0.1.0, [`fiber-wasm-db-common`](https://github.com/nervosnetwork/fiber/blob/d9b6bbd74faf5b168244e3ddea5b6762a04e0a71/crates/fiber-wasm-db-common/Cargo.toml) 0.1.0, [`fiber-wasm-db-worker`](https://github.com/nervosnetwork/fiber/blob/d9b6bbd74faf5b168244e3ddea5b6762a04e0a71/crates/fiber-wasm-db-worker/Cargo.toml) 0.1.0. The package name for `fiber-lib` is `fnn`. These records describe the upstream source revision, not a reconstructed build.
 
-The following 102 Cargo package/version pairs are visible in source paths embedded in the modules. This provides a partial inventory. Exact-version Cargo archives or sources under `~/.cargo/registry/{cache,src}/` establish the declared terms for 56 of those pairs. The file names in the table are relative to each crate. No separate Apache NOTICE was found at the top level of those archives.
+The following 102 Cargo package/version pairs are visible in source paths embedded in the modules. This provides a partial inventory. The first 56 were checked in local Cargo archives or sources. A further 46 archives from crates.io matched SHA-256 checksums in the [pinned Fiber lockfile](https://github.com/nervosnetwork/fiber/blob/d9b6bbd74faf5b168244e3ddea5b6762a04e0a71/Cargo.lock). For those 46, licence terms come from the packaged manifests or the named licence file; the archive check does not establish which individual files made it into the browser binary. The file names in the table are relative to each crate. No separate Apache NOTICE was found at the top level of those archives.
 
-| Crate and version | Declared licence | Holder evidence | Local licence files |
+| Crate and version | Declared licence | Holder evidence | Package files |
 | --- | --- | --- | --- |
 | `aead-0.5.2` | MIT OR Apache-2.0 | Copyright (c) 2019 The RustCrypto Project Developers<br>Copyright (c) 2019 MobileCoin, LLC | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `aho-corasick-1.1.5` | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant | `COPYING`, `LICENSE-MIT` |
@@ -194,9 +194,56 @@ The following 102 Cargo package/version pairs are visible in source paths embedd
 | `web-time-1.1.0` | MIT OR Apache-2.0 | Copyright 2023 dAxpeDDa<br>Copyright (c) 2023 dAxpeDDa | `LICENSE-APACHE`, `LICENSE-MIT` |
 | `zmij-1.0.23` | MIT | No holder line verified. Cargo manifest author David Tolnay. | `LICENSE-MIT` |
 
-**Unverified.** Exact-version licence metadata and terms for the following visible crate/version pairs were absent from the local Cargo registry archives and sources. The complete worker dependency list, the worker packages' own versions and terms, and the notices referenced by their embedded scripts remain unverified.
+**Additional archive checks.** The 46 rows below cover the remaining visible pairs. The upstream manifests and checksums do not prove a complete dependency list. The separate notices referenced by the embedded worker scripts remain missing from the npm archive.
 
-`arcode-0.2.4`, `bech32-0.9.1`, `bincode-2.0.1`, `bitbit-0.2.0`, `blake2b-ref-0.3.1`, `ckb-chain-spec-1.1.3`, `ckb-crypto-1.1.1`, `ckb-dao-utils-1.1.1`, `ckb-fixed-hash-core-1.1.2`, `ckb-gen-types-1.1.2`, `ckb-jsonrpc-types-1.2.1`, `ckb-rational-1.1.2`, `ckb-sdk-5.1.0`, `console_error_panic_hook-0.1.7`, `crc32fast-1.5.4`, `data-encoding-2.11.1`, `fenwick-1.0.0`, `fiber-sphinx-3.0.0`, `fiber-types-0.8.1`, `fiber-types-0.9.1`, `futures-timer-3.0.4`, `gloo-net-0.6.0`, `idb-0.6.5`, `jsonrpsee-client-transport-0.25.1`, `jsonrpsee-core-0.25.1`, `jsonrpsee-wasm-client-0.25.1`, `lru-0.7.8`, `merkle-cbt-0.3.2`, `molecule-0.9.2`, `musig2-0.2.4`, `numext-fixed-uint-core-0.1.6`, `phf_shared-0.8.0`, `poly1305-0.8.0`, `ractor-0.15.13`, `secp-0.5.0`, `secp256k1-0.30.0`, `secp256k1-sys-0.10.1`, `serde-wasm-bindgen-0.6.5`, `siphasher-0.3.11`, `tentacle-0.7.7`, `tentacle-multiaddr-0.3.8`, `tentacle-secio-0.6.9`, `tokio_with_wasm-0.8.8`, `tokio-util-0.7.19`, `tokio-yamux-0.3.20`, `unsigned-varint-0.8.0`.
+| Crate and version | Declared licence | Holder evidence | Package files |
+| --- | --- | --- | --- |
+| `arcode-0.2.4` | MIT | Holder unverified | `Cargo.toml` |
+| `bech32-0.9.1` | MIT | Copyright (c) 2017 Clark Moody | `Cargo.toml`, `src/lib.rs` |
+| `bincode-2.0.1` | MIT | Copyright (c) 2014 Ty Overby | `LICENSE.md` |
+| `bitbit-0.2.0` | MIT | Copyright (c) 2015 Robert Norris. | `LICENSE` |
+| `blake2b-ref-0.3.1` | MIT | Holder unverified | `Cargo.toml` |
+| `ckb-chain-spec-1.1.3` | MIT | Holder unverified | `Cargo.toml` |
+| `ckb-crypto-1.1.1` | MIT | Holder unverified | `Cargo.toml` |
+| `ckb-dao-utils-1.1.1` | MIT | Holder unverified | `Cargo.toml` |
+| `ckb-fixed-hash-core-1.1.2` | MIT | Holder unverified | `Cargo.toml` |
+| `ckb-gen-types-1.1.2` | MIT | Holder unverified | `Cargo.toml` |
+| `ckb-jsonrpc-types-1.2.1` | MIT | Holder unverified | `Cargo.toml` |
+| `ckb-rational-1.1.2` | MIT | Holder unverified | `Cargo.toml` |
+| `ckb-sdk-5.1.0` | MIT | Copyright (c) 2018 Nervos Foundation | `LICENSE` |
+| `console_error_panic_hook-0.1.7` | Apache-2.0/MIT | Copyright (c) 2018 Nick Fitzgerald | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `crc32fast-1.5.4` | MIT OR Apache-2.0 | Copyright (c) 2018 Sam Rijs, Alex Crichton and contributors | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `data-encoding-2.11.1` | MIT | Copyright (c) 2015-2020 Julien Cretin<br>Copyright (c) 2017-2020 Google Inc. | `LICENSE` |
+| `fenwick-1.0.0` | MIT | Copyright 2018 summivox | `LICENSE` |
+| `fiber-sphinx-3.0.0` | MIT | Copyright (c) 2024 ian | `COPYING.md` |
+| `fiber-types-0.8.1` | MIT | Holder unverified | `Cargo.toml` |
+| `fiber-types-0.9.1` | MIT | Holder unverified | `Cargo.toml` |
+| `futures-timer-3.0.4` | MIT/Apache-2.0 | Copyright (c) 2014 Alex Crichton | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `gloo-net-0.6.0` | MIT OR Apache-2.0 | Holder unverified | `Cargo.toml` |
+| `idb-0.6.5` | MIT/Apache-2.0 | Copyright (c) 2022 Devashish Dixit | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `jsonrpsee-client-transport-0.25.1` | MIT | Copyright 2019-2021 Parity Technologies (UK) Ltd. | `Cargo.toml`, `src/lib.rs` |
+| `jsonrpsee-core-0.25.1` | MIT | Copyright 2019-2021 Parity Technologies (UK) Ltd. | `Cargo.toml`, `src/lib.rs` |
+| `jsonrpsee-wasm-client-0.25.1` | MIT | Copyright 2019-2021 Parity Technologies (UK) Ltd. | `Cargo.toml`, `src/lib.rs` |
+| `lru-0.7.8` | MIT | Copyright (c) 2016 Jerome Froelich | `LICENSE` |
+| `merkle-cbt-0.3.2` | MIT | Copyright (c) 2019 Nervos Network | `LICENSE` |
+| `molecule-0.9.2` | MIT | Holder unverified | `Cargo.toml` |
+| `musig2-0.2.4` | Unlicense | Holder unverified | `Cargo.toml` |
+| `numext-fixed-uint-core-0.1.6` | Apache-2.0 OR MIT | Copyright 2018-2019 Cryptape Technologies LLC. | `Cargo.toml`, `src/lib.rs` |
+| `phf_shared-0.8.0` | MIT | Holder unverified | `Cargo.toml` |
+| `poly1305-0.8.0` | Apache-2.0 OR MIT | Copyright (c) 2015-2019 RustCrypto Developers | `LICENSE-APACHE`, `LICENSE-MIT` |
+| `ractor-0.15.13` | MIT | Copyright (c) Sean Lawlor | `Cargo.toml`, `src/lib.rs` |
+| `secp-0.5.0` | Unlicense | Holder unverified | `LICENSE` |
+| `secp256k1-0.30.0` | CC0-1.0 | Holder unverified | `LICENSE` |
+| `secp256k1-sys-0.10.1` | CC0-1.0 | Holder unverified | `LICENSE` |
+| `serde-wasm-bindgen-0.6.5` | MIT | Copyright (c) 2019 Cloudflare, Inc. | `LICENSE` |
+| `siphasher-0.3.11` | MIT/Apache-2.0 | Copyright 2012-2016 The Rust Project Developers.<br>Copyright 2016-2023 Frank Denis. | `COPYING` |
+| `tentacle-0.7.7` | MIT | Holder unverified | `Cargo.toml` |
+| `tentacle-multiaddr-0.3.8` | MIT | Holder unverified | `Cargo.toml` |
+| `tentacle-secio-0.6.9` | MIT | Holder unverified | `Cargo.toml` |
+| `tokio_with_wasm-0.8.8` | MIT | Holder unverified | `Cargo.toml` |
+| `tokio-util-0.7.19` | MIT | Copyright (c) Tokio Contributors | `LICENSE` |
+| `tokio-yamux-0.3.20` | MIT | Holder unverified | `Cargo.toml` |
+| `unsigned-varint-0.8.0` | MIT | Copyright 2018 Parity Technologies (UK) Ltd. | `LICENSE` |
 
 ### Rust standard library in the browser verifier
 
@@ -204,7 +251,7 @@ The committed WASM producer section identifies Rust 1.99.1, commit `58cf8f9c3`. 
 
 ## Rust packages
 
-The four lockfiles name 529 external packages, counting each version and Git revision separately. The inventory includes all of them. The 521 available registry archives match their lockfile SHA-256 checksums. The seven Git checkouts match their pinned commits. Cargo resolution uses cached index metadata for `risc0-bigint2` 1.4.14, the one guest package without a local archive. Of the 529 packages, 288 appear as regular dependencies in at least one selected graph, 107 occur only through build scripts or procedural macros, and 134 are unselected.
+The four lockfiles name 529 external packages, counting each version and Git revision separately. The inventory includes all of them. The initial inventory matched 521 registry archives and seven Git checkouts. A separate [registry download](https://static.crates.io/crates/risc0-bigint2/risc0-bigint2-1.4.14.crate) for `risc0-bigint2` 1.4.14 matched both guest lockfile SHA-256 values, bringing archive coverage to 522. Of the 529 packages, 288 appear as regular dependencies in at least one selected graph, 107 occur only through build scripts or procedural macros, and 134 are unselected.
 
 The build column records the resolved Cargo graphs. Capital letters mark regular dependencies. Lowercase letters mark packages reached only through build scripts or procedural macros. These paths record Cargo's feature and target selections. Final binary linkage was not measured. A lockfile can include optional features and other targets. “Lock only” means none of the seven selected graphs reached that package.
 
@@ -226,9 +273,7 @@ Each group heading quotes the licence field of the package’s `Cargo.toml`. Som
 
 The last column names files relative to the package root in `$CARGO_HOME/registry/cache/<registry>/<name>-<version>.crate` or the linked Git checkout. For Git dependencies, the manifest is at the repository root for Chrono and `crypto-bigint`, in `bindings/rust` for Molecule, and in `k256` or `sha2` for those forks. Molecule’s `LICENSE` is at the repository root. Where a package has no separate licence file, the table points to the manifest and, when available, a source notice.
 
-### Unverified Rust entries
-
-**`risc0-bigint2 1.4.14` · `CM`.** Both guest lockfiles include this crate. The matching record in `$CARGO_HOME/registry/index/<registry>/.cache/ri/sc/risc0-bigint2` confirms the checksum but has no licence field. Neither `registry/cache/<registry>/risc0-bigint2-1.4.14.crate` nor `registry/src/<registry>/risc0-bigint2-1.4.14/Cargo.toml` was available. Its licence, copyright and any notices remain unverified.
+### Rust holder evidence
 
 Where no package-level holder could be verified in the manifest, licence materials or source headers, the table gives the *Cargo author* if available, the incomplete notice as printed, or “Holder unverified”. Authorship alone does not establish ownership. A credit limited to a named file covers only that file. Contact addresses are omitted. The original source notices retain them.
 
@@ -696,6 +741,7 @@ Licence text · [Apache-2.0](#apache-20)
 | `prost-build 0.13.5` | `g` | Copyright 2017 Dan Burkert | `LICENSE` |
 | `prost-derive 0.13.5` | `hg` | Copyright 2017 Dan Burkert | `LICENSE` |
 | `prost-types 0.13.5` | `g` | Copyright 2017 Dan Burkert | `LICENSE` |
+| `risc0-bigint2 1.4.14` | `CM` | Copyright 2025 RISC Zero, Inc. | `Cargo.toml`, Rust source headers |
 | `risc0-binfmt 3.0.6` | `HGVRCMW` | Copyright 2025 RISC Zero, Inc.<br>Copyright 2026 RISC Zero, Inc. | `Cargo.toml`, `src/lib.rs` |
 | `risc0-build 3.0.7` | `HG` | Copyright 2025 RISC Zero, Inc.<br>Copyright 2026 RISC Zero, Inc. | `Cargo.toml`, `src/lib.rs` |
 | `risc0-build-kernel 2.0.1` | `g` | Copyright 2024 RISC Zero, Inc.<br>Copyright 2025 RISC Zero, Inc. | `Cargo.toml`, `src/lib.rs` |
