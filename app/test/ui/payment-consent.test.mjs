@@ -74,13 +74,13 @@ function defer() {
 }
 
 async function fixture(t, options = {}) {
-  const { mobile = false, width = mobile ? 375 : 1100, homepage = false, entry = null, omitCheck = null, previousIntent = false, blockSampleCrypto = false, ...controls } = options;
+  const { mobile = false, width = mobile ? 375 : 1100, homepage = false, entry = null, omitCheck = null, previousIntent = false, blockSampleCrypto = false, reducedMotion = "reduce", badSampleSignature = false, holdSampleVerify = false, ...controls } = options;
   const ctx = await browser.newContext({
     offline: true,
     serviceWorkers: "block",
     viewport: {width,height:mobile ? 812 : 920},
     hasTouch: mobile,
-    reducedMotion: "reduce",
+    reducedMotion,
   });
   const errors = [];
   const extra = [];
@@ -93,13 +93,23 @@ async function fixture(t, options = {}) {
   });
   page.on("pageerror", e => errors.push(e.message));
   page.setDefaultTimeout(4000);
-  await ctx.addInitScript(({omitted,existing,blockCrypto}) => {
+  await ctx.addInitScript(({omitted,existing,blockCrypto,badSignature,holdVerify}) => {
     if (blockCrypto) crypto.subtle.importKey=async()=>{throw Error("sample algorithm unavailable");};
     const gate = () => {
       let release;
       const promise = new Promise(ok => {release=ok;});
       return {promise,release};
     };
+    if (badSignature || holdVerify) {
+      const verify = crypto.subtle.verify.bind(crypto.subtle);
+      window.sampleVerifyGate = gate();
+      crypto.subtle.verify = async (algorithm, key, signature, data) => {
+        if (holdVerify) await window.sampleVerifyGate.promise;
+        const bytes = new Uint8Array(signature);
+        if (badSignature) bytes[0] ^= 1;
+        return verify(algorithm, key, bytes, data);
+      };
+    }
     window.paymentFixture = {
       gate, ready:gate(), balance:null, prepared:existing, connected:true, channelListed:true,
       reads:0, statusReads:0, polls:0, sends:0, recordedBeforeSend:false, omitCheck:omitted,
@@ -108,7 +118,7 @@ async function fixture(t, options = {}) {
       offer_id:"previous-wording-example",challenge_id:"report-counter",
       payment_hash:"prior-inert-hash",state:"intent",created_at:"2026-01-01T12:00:00.000Z",
     }));
-  },{omitted:omitCheck,existing:previousIntent,blockCrypto:blockSampleCrypto});
+  },{omitted:omitCheck,existing:previousIntent,blockCrypto:blockSampleCrypto,badSignature:badSampleSignature,holdVerify:holdSampleVerify});
   await ctx.route("**/*", async r => {
     const req = r.request();
     const url = new URL(req.url());
@@ -517,6 +527,77 @@ test("the public sample never claims success when signature verification is unav
   await sample.getByText(/comparison remains unverified/i).waitFor();
     assert.equal(await sample.locator("#exhibit-results").isVisible(),false);
   assert.equal(await sample.locator("[data-match]").count(),0);
+  assert.equal(stats.nodeLoads+stats.appLoads+stats.apiReads+stats.claims,0);
+  assert.deepEqual(await signals(),{sends:0,records:0});
+});
+
+
+test("release evidence reveals the omitted depot then corrected total after real signature verification", async t => {
+  for (const width of [320,390,1440]) {
+    const {page,stats,signals} = await fixture(t,{width,mobile:width<500,entry:"/",reducedMotion:"no-preference",holdSampleVerify:true});
+    const sample = page.getByRole("region",{name:"Inventory export undercounts stock"});
+    await page.evaluate(() => {
+      window.sampleMotion = [];
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function(frames, options) {
+        const animation = animate.call(this, frames, options);
+        window.sampleMotion.push({target:this.dataset.evidenceStep, duration:animation.effect.getTiming().duration, delay:animation.effect.getTiming().delay});
+        return animation;
+      };
+    });
+    const check = sample.getByRole("button",{name:"Verify the sample"});
+    if (width<500) await check.tap(); else { await check.focus(); await page.keyboard.press("Enter"); }
+    await sample.getByRole("status").filter({hasText:"Checking the fixture signature"}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.sampleMotion),[]);
+    assert.equal(await sample.locator("#exhibit-results").isVisible(),false);
+    await page.evaluate(()=>window.sampleVerifyGate.release());
+    await sample.getByText("Sample signature verified against the included public key.",{exact:true}).waitFor();
+    await sample.getByText("South depot: 9 units omitted",{exact:true}).waitFor();
+    const motions = await page.evaluate(()=>window.sampleMotion);
+    assert.deepEqual(motions.map(a=>a.target),["missing","corrected"]);
+    assert.equal(motions[0].delay,0);
+    assert.equal(motions[1].delay,motions[0].duration);
+    assert.ok(motions[1].delay+motions[1].duration<500);
+    assert.equal(await sample.locator("[data-evidence-step=corrected]").innerText(),"28");
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    if (width===1440) {
+      assert.equal(await sample.getByRole("button",{name:"Verify again"}).evaluate(el=>el===document.activeElement),true);
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(()=>window.sampleMotion.length===4);
+      assert.deepEqual(await page.evaluate(()=>window.sampleMotion.map(a=>a.target)),["missing","corrected","missing","corrected"]);
+    }
+    assert.equal(stats.nodeLoads+stats.appLoads+stats.apiReads+stats.claims,0);
+    assert.deepEqual(await signals(),{sends:0,records:0});
+  }
+});
+
+test("reduced motion shows the verified result with no animation", async t => {
+  const {page} = await fixture(t,{width:390,mobile:true,entry:"/",holdSampleVerify:true});
+  await page.evaluate(()=>{
+    window.sampleAnimationCount=0;
+    const animate=Element.prototype.animate;
+    Element.prototype.animate=function(...args) {window.sampleAnimationCount++;return animate.apply(this,args);};
+  });
+  const sample = page.getByRole("region",{name:"Inventory export undercounts stock"});
+  await sample.getByRole("button",{name:"Verify the sample"}).tap();
+  await page.evaluate(()=>window.sampleVerifyGate.release());
+  await sample.getByText("South depot: 9 units omitted",{exact:true}).waitFor();
+  assert.equal(await sample.locator("[data-evidence-step=corrected]").innerText(),"28");
+  assert.equal(await page.evaluate(()=>window.sampleAnimationCount),0);
+});
+
+test("a real signature mismatch does not show or animate any results", async t => {
+  const {page,stats,signals}=await fixture(t,{entry:"/",reducedMotion:"no-preference",badSampleSignature:true});
+  await page.evaluate(()=>{
+    window.sampleAnimationCount=0;
+    const animate=Element.prototype.animate;
+    Element.prototype.animate=function(...args) {window.sampleAnimationCount++;return animate.apply(this,args);};
+  });
+  const sample=page.getByRole("region",{name:"Inventory export undercounts stock"});
+  await sample.getByRole("button",{name:"Verify the sample"}).click();
+  await sample.getByText("The fixture signature did not match. Comparison not verified.",{exact:true}).waitFor();
+  assert.equal(await sample.locator("#exhibit-results").isVisible(),false);
+  assert.equal(await page.evaluate(()=>window.sampleAnimationCount),0);
   assert.equal(stats.nodeLoads+stats.appLoads+stats.apiReads+stats.claims,0);
   assert.deepEqual(await signals(),{sends:0,records:0});
 });

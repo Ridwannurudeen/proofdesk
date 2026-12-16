@@ -65,8 +65,8 @@
           <table class="exhibit-table" aria-label="Inventory checks before and after the fix">
             <thead><tr><th scope="col">Release check</th><th scope="col">Expected</th><th scope="col">Old</th><th scope="col">Fixed</th></tr></thead>
             <tbody>
-              <tr><th scope="row">Depot rows</th><td>3</td><td>2</td><td>3</td></tr>
-              <tr><th scope="row">Units exported</th><td>28</td><td>19</td><td>28</td></tr>
+              <tr data-evidence-step="missing"><th scope="row">Depot rows <small class="exhibit-depot-loss"></small></th><td>3</td><td>2</td><td>3</td></tr>
+              <tr><th scope="row">Units exported</th><td>28</td><td>19</td><td data-evidence-step="corrected">28</td></tr>
               <tr><th scope="row">Unaffected item</th><td>5 units</td><td>5 units</td><td>5 units</td></tr>
             </tbody>
           </table>

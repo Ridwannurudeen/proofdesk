@@ -120,6 +120,8 @@
 .exhibit-table th:last-child, .exhibit-table td:last-child { padding-right: 0; }
 .exhibit-table thead th { font: 400 .74rem/1.38 var(--sans); color: var(--receipt-muted); }
 .exhibit-table td[data-match="false"] { color: #942a45; font-weight: 700; }
+.exhibit-depot-loss { display: block; color: #862542; font-size: .73rem; margin-top: .13rem; }
+.exhibit-table td[data-evidence-step="corrected"] { color: #314a33; background: #e7e6d6; font-weight: 700; }
 .exhibit-disclosure { color: var(--receipt-muted); font-size: .77rem; margin: .33rem 0 0; }
 .exhibit-disclosure a { color: var(--receipt-ink); }
 .launch-trail { position: relative; z-index: 1; justify-content: center; margin-top: .55rem; gap: .15rem 1.2rem; }

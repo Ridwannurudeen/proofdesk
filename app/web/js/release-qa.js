@@ -63,7 +63,10 @@ function summarize(rows) {
   };
 }
 export function compareReleaseExports() {
-  const original = summarize(originalExport(qaFixture.rows));
+  const originalRows = originalExport(qaFixture.rows);
+  const original = summarize(originalRows);
+  const omitted = qaFixture.rows.filter(row => !originalRows.includes(row))
+    .map(({ depot, units }) => ({ depot, units }));
   const revised = summarize(revisedExport(qaFixture.rows));
   const controls = [
     ["rowCount", "Depot rows", "rows"],
@@ -75,6 +78,7 @@ export function compareReleaseExports() {
   }));
   return {
     controls,
+    omitted,
     originalMatches: controls.filter(row => row.original === row.expected).length,
     revisedMatches: controls.filter(row => row.revised === row.expected).length,
     originalMissing: qaFixture.expected.unitTotal - original.unitTotal,
