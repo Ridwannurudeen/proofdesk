@@ -466,6 +466,9 @@ test("the public landing page explains the product and checks the public sample 
   for (const width of [320,375,1440]) {
     const {page,stats,signals} = await fixture(t,{width,mobile:width<500,entry:"/"});
     await page.getByRole("heading",{level:1,name:"Would you ship this release?"}).waitFor();
+    await page.getByText("For release leads reviewing an outside report when CI misses a specific check. Verify the evidence before deciding what to fund.",{exact:true}).waitFor();
+    await page.getByText(/A separate lab run used two native Fiber nodes/).waitFor();
+    assert.equal(await page.getByText(/a successful Fiber payment supplies the key/i).count(),0);
     const headlineFont = await page.evaluate(async () => (await document.fonts.load('400 40px "Newsreader"')).some(font => font.status === "loaded"));
     assert.equal(headlineFont,true);
     const mainCta = page.getByRole("link",{name:"Open the work desk"});
@@ -506,7 +509,7 @@ test("the public landing page explains the product and checks the public sample 
 
 test("legacy offer and maintainer bookmarks reach the work desk; editorial anchors do not", async t => {
   const {page,stats,pay} = await fixture(t,{entry:"/#how"});
-  await page.getByRole("heading",{name:/The proof is visible/}).waitFor();
+  await page.getByRole("heading",{name:/Check one claim/}).waitFor();
   assert.equal(new URL(page.url()).hash,"#how");
   assert.equal(stats.appLoads,0);
   await page.goto(origin+"/#/maintainer");

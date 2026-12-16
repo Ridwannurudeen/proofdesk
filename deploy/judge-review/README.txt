@@ -4,7 +4,9 @@ Start with index.html. Select Verify the sample. No account, wallet, backend,
 browser extension, or payment is needed. The comparison uses the fixed public
 inventory fixture and bundled verification key. The old export omits the South
 depot's 9 units; the fixed export matches all three checks. Preview numbers
-are not verified until the signed sample passes.
+are not verified until the signed sample passes. The optional JSON download
+contains the fixed public input, its SHA-256 digest and the computed comparison;
+it is not a payment receipt or an independently signed result.
 
 Offline fallback: open proofdesk-offline.html directly in a modern browser.
 It is a standalone file and does not request fonts, scripts, or APIs. If

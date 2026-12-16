@@ -49,6 +49,7 @@ async function startLocal(t, dir) {
 
 async function checkFacts(page, tap) {
   assert.equal(await page.locator("#result").isVisible(),false);
+  assert.equal(await page.locator("#download-evidence").getAttribute("href"),null);
   const verify = page.getByRole("button",{name:"Verify the sample"});
   const rect = await verify.boundingBox();
   assert.ok(rect && rect.height>=44 && rect.y+rect.height<=(await page.evaluate(()=>innerHeight)));
@@ -58,6 +59,7 @@ async function checkFacts(page, tap) {
     await page.keyboard.press("Enter");
   }
   await page.getByRole("status").filter({hasText:"Sample signature verified."}).waitFor();
+  await page.getByRole("link",{name:"Download this sample check"}).waitFor();
   await page.getByText("South depot: 9 units omitted. Old export passes 1 of 3 checks. Fixed export passes 3 of 3.",{exact:true}).waitFor();
   assert.deepEqual(await page.getByRole("row",{name:/^Units exported/}).getByRole("cell").allTextContents(),["28","19","28"]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -101,6 +103,20 @@ test("signed-out loopback judge review works on desktop and phone without a serv
       assert.equal((await ctx.cookies()).length,0);
       await checkFacts(p,phone);
       if (width===1440) {
+        const [record]=await Promise.all([
+          p.waitForEvent("download"),p.getByRole("link",{name:"Download this sample check"}).click(),
+        ]);
+        assert.equal(record.suggestedFilename(),"proofdesk-public-sample-check.json");
+        const result=JSON.parse(await readFile(await record.path(),"utf8"));
+        assert.deepEqual(Object.keys(result),["kind","scope","signature","fixtureSha256","fixture","comparison","limits"]);
+        assert.equal(result.kind,"proofdesk.fixed-inventory-sample-check.v1");
+        assert.equal(result.scope,"synthetic public inventory sample only");
+        assert.equal(result.signature,"verified against the bundled sample key");
+        assert.deepEqual(result.comparison.omitted,[{depot:"South",units:9}]);
+        assert.deepEqual(result.comparison.controls[1],{id:"unitTotal",label:"Units exported",unit:"units",expected:28,original:19,revised:28});
+        assert.equal(result.fixtureSha256,createHash("sha256").update(JSON.stringify(result.fixture)).digest("hex"));
+        assert.equal(result.fixtureSha256,"a420ba3b36a154f6920885286a24412e49797d7b1574dfcd94555b9adf0a3d5e");
+        assert.match(result.limits,/not a payment receipt/);
         const [download]=await Promise.all([
           p.waitForEvent("download"),p.getByRole("link",{name:"Download the offline copy"}).click(),
         ]);
@@ -145,5 +161,31 @@ test("unsupported signature verification fails closed without suggesting payment
     await p.getByRole("status").filter({hasText:"No result was verified."}).waitFor();
     assert.equal(await p.locator("#result").isVisible(),false);
     assert.equal(await p.getByRole("button",{name:/pay|deposit|wallet/i}).count(),0);
+    assert.equal(await p.locator("#download-evidence").getAttribute("href"),null);
+  } finally {await ctx.close();}
+});
+
+test("a genuine signature mismatch clears an earlier sample record and blocks stale downloads", async t => {
+  const root=await workspace(t),dir=buildJudgeReview(path.join(root,"sample"));
+  const origin=await startLocal(t,dir);
+  const ctx=await browser.newContext({serviceWorkers:"block"});
+  try {
+    await ctx.addInitScript(()=>{
+      let times=0;
+      const actual=crypto.subtle.verify.bind(crypto.subtle);
+      crypto.subtle.verify=async (algorithm,key,signature,data)=>{
+        const candidate=new Uint8Array(signature);
+        if (++times===2) candidate[0]^=1;
+        return actual(algorithm,key,candidate,data);
+      };
+    });
+    const p=await ctx.newPage(); await p.goto(origin);
+    await p.getByRole("button",{name:"Verify the sample"}).click();
+    await p.getByRole("link",{name:"Download this sample check"}).waitFor();
+    await p.getByRole("button",{name:"Verify again"}).click();
+    await p.getByRole("status").filter({hasText:"Signature mismatch."}).waitFor();
+    assert.equal(await p.locator("#result").isVisible(),false);
+    assert.equal(await p.getByRole("link",{name:"Download this sample check"}).count(),0);
+    assert.equal(await p.locator("#download-evidence").getAttribute("href"),null);
   } finally {await ctx.close();}
 });
