@@ -110,6 +110,35 @@ ul.summary { display: flex; gap: 0.5rem 1.5rem; flex-wrap: wrap; }
   .steps { gap: 1rem; }
 }
 
+
+/* The first interactive example is offline. Keep it separate from sponsored offers. */
+.practice-preview { min-width: 0; padding: 1.15rem; background: var(--paper); border: 1px solid var(--rule); border-top: 3px solid var(--green); }
+.practice-preview h2 { margin: 0; font-size: clamp(1.35rem, 3vw, 1.7rem); }
+.practice-rule { margin: 0.4rem 0 0; }
+.practice-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0.9rem 0; border-block: 1px solid var(--rule); }
+.practice-compare div { padding: 0.5rem 0.15rem; }
+.practice-compare div + div { border-inline-start: 1px solid var(--rule); padding-inline-start: 0.65rem; }
+.practice-compare dt { color: var(--ink-2); font-size: 0.85rem; }
+.practice-compare dd { font: 1rem/1.4 var(--mono); margin: 0; }
+.practice-compare div:last-child dd { color: var(--green); font-weight: 700; }
+.practice-preview .trust { margin-top: 0.5rem; }
+.featured { margin-bottom: 1rem; }
+
+/* Pay only after the user can see both the bounty and the routing limit. */
+.payment-terms { max-width: 52rem; background: var(--paper); border: 1px solid var(--rule); padding: 0.8rem 1rem; margin: 0.9rem 0 1rem; }
+.payment-terms h2 { font-size: 1.2rem; margin: 0; }
+.payment-terms dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.7rem; margin: 0.65rem 0; }
+.payment-terms dl > div { border-inline-start: 1px solid var(--rule); padding-inline-start: 0.55rem; }
+.payment-terms dt { color: var(--ink-2); font-size: 0.82rem; }
+.payment-terms dd { font-weight: 600; margin: 0.14rem 0 0; }
+.payment-terms dl > div:last-child dd { font-weight: 750; }
+.payment-terms p { margin: 0.35rem 0 0; }
+@media (max-width: 30rem) {
+  .practice-preview { padding: 0.9rem; }
+  .practice-preview .primary { width: 100%; }
+  .payment-terms dl { grid-template-columns: 1fr; gap: 0; }
+  .payment-terms dl > div { display: grid; grid-template-columns: 1fr minmax(0, max-content); gap: 0.4rem; align-items: baseline; border: 0; border-bottom: 1px solid var(--rule); padding: 0.28rem 0; }
+}
 /* challenge cards: receipts */
 .cards { list-style: none; padding: 0; display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 28rem), 1fr)); }
 .card, .sealed, .checkpanel, .own-node {

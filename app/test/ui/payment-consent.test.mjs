@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import test, { after, before } from "node:test";
 import { chromium } from "../../node_modules/playwright-core/index.mjs";
 
@@ -9,9 +10,12 @@ const origin = "https://proofdesk-ui.invalid";
 const review = "/#/o/report-counter/wording-example";
 const price = "100000000";
 const key = "test-marker";
-const check = `const row = {id:"test", label:"Sample", ok:true, detail:"Browser mock only"};
-  export const checkChallenge=()=>[row], checkSignature=()=>[row], checkReceipt=()=>[row], checkJournal=()=>[row];
-  export const checkInvoice=()=>[row], allPass=()=>true;
+const check = `const rows=(...ids)=>ids.filter(id=>id!==window.paymentFixture.omitCheck).map(id=>({
+  id,label:"Sample: "+id,ok:true,detail:"Browser mock only"}));
+  export const checkChallenge=()=>rows("challenge_id","challenge_network"), checkSignature=()=>rows("signature");
+  export const checkReceipt=()=>rows("receipt"), checkJournal=()=>rows("challenge","maintainer");
+  export const checkInvoice=()=>rows("udt","duplicates","hash_algorithm","payment_hash","amount","payee","network","expiry");
+  export const allPass=rs=>rs.length>0&&rs.every(r=>r.ok);
   export const invoiceFields=()=>({paymentHash:"fixed-mock-hash",payee:"test-receiver"});`;
 const node = `const f=window.paymentFixture;
   export const hasNodeState=()=>f.prepared, isNotFound=()=>true;
@@ -38,21 +42,21 @@ const node = `const f=window.paymentFixture;
       f.recordedBeforeSend=localStorage.getItem("proofdesk.purchase.wording-example")!==null;
       return {payment_hash:"fixed-mock-hash",status:"Failed",failed_error:"Inert transport stub"};
     }
-    async getPayment() {throw Error("no simulated payment");}
+    async getPayment() {f.statusReads++;return {status:"Failed",failed_error:"Mock terminal status"};}
   }`;
 const stubs = new Map([
   ["/js/checks.js", check],
   ["/js/node.js", node],
   ["/js/keys.js", `export const keyFor=()=>({pubkey:"${key}",held:true,kind:"mock"}), myKey=()=>null, myChallenges=()=>[], isVisitorId=()=>false;`],
   ["/js/state-transfer.js", 'export const importState=async dump=>{if(dump!=="public UI mock") throw Error("not a fixture");window.paymentFixture.prepared=true;};'],
-  ["/js/verifier.js", `export const loadVerifier=async()=>{}, verifyReceipt=()=>({}), verifyChallengeSignature=()=>({});
+  ["/js/verifier.js", `export const loadVerifier=async()=>{window.paymentFixture.verifying=(window.paymentFixture.verifying??0)+1;}, verifyReceipt=()=>({}), verifyChallengeSignature=()=>({});
     const unused=()=>{throw Error("not part of this test");};
     export {unused as openReport,unused as replay,unused as signChallenge};`],
   ["/js/v2.js", 'export const initV2=()=>({maintainerScreen(){const main=document.querySelector("main");main.textContent="Other screen";}});'],
   ["/js/kit.js", 'export const downloadKit=()=>{throw Error("not part of this test");};'],
   ["/js/regression.js", 'export const regressionTest=()=>{throw Error("not part of this test");};'],
 ]);
-const staticPaths = new Set(["/css/proofdesk.css", "/js/app.js", "/js/route.js", "/js/util.js", "/js/purchases.js"]);
+const staticPaths = new Set(["/css/proofdesk.css", "/js/app.js", "/js/route.js", "/js/util.js", "/js/purchases.js", "/js/rehearsal.js", "/css/rehearsal.css"]);
 
 let browser;
 before(async () => {
@@ -70,17 +74,17 @@ function defer() {
 }
 
 async function fixture(t, options = {}) {
-  const { mobile = false, ...controls } = options;
+  const { mobile = false, width = mobile ? 375 : 1100, homepage = false, omitCheck = null, previousIntent = false, ...controls } = options;
   const ctx = await browser.newContext({
     offline: true,
     serviceWorkers: "block",
-    viewport: mobile ? {width:375,height:812} : {width:1100,height:850},
+    viewport: {width,height:mobile ? 812 : 920},
     hasTouch: mobile,
     reducedMotion: "reduce",
   });
   const errors = [];
   const extra = [];
-  const stats = {claims:0, offerReads:0, recheck:null, claimFails:false, changed:false, ...controls};
+  const stats = {claims:0, offerReads:0, nodeLoads:0, recheck:null, claimFails:false, changed:false, ...controls};
   const page = await ctx.newPage();
   t.after(async () => {
     await ctx.close();
@@ -89,17 +93,21 @@ async function fixture(t, options = {}) {
   });
   page.on("pageerror", e => errors.push(e.message));
   page.setDefaultTimeout(4000);
-  await ctx.addInitScript(() => {
+  await ctx.addInitScript(({omitted,existing}) => {
     const gate = () => {
       let release;
       const promise = new Promise(ok => {release=ok;});
       return {promise,release};
     };
     window.paymentFixture = {
-      gate, ready:gate(), balance:null, prepared:false, connected:true, channelListed:true,
-      reads:0, polls:0, sends:0, recordedBeforeSend:false,
+      gate, ready:gate(), balance:null, prepared:existing, connected:true, channelListed:true,
+      reads:0, statusReads:0, polls:0, sends:0, recordedBeforeSend:false, omitCheck:omitted,
     };
-  });
+    if (existing) localStorage.setItem("proofdesk.purchase.previous-wording-example",JSON.stringify({
+      offer_id:"previous-wording-example",challenge_id:"report-counter",
+      payment_hash:"prior-inert-hash",state:"intent",created_at:"2026-01-01T12:00:00.000Z",
+    }));
+  },{omitted:omitCheck,existing:previousIntent});
   await ctx.route("**/*", async r => {
     const req = r.request();
     const url = new URL(req.url());
@@ -107,12 +115,14 @@ async function fixture(t, options = {}) {
     const complete = (body, contentType, status = 200, headers = {}) => r.fulfill({ status, body, contentType, headers });
     const json = (body, status) => complete(JSON.stringify(body), "application/json", status);
     if (url.origin === origin && req.method() === "GET") {
-      if (reqPath === "/") {
-        return complete(await readFile(new URL("../../web/index.html", import.meta.url)), "text/html", 200, {
+      if (reqPath === "/" || reqPath === "/rehearsal.html") {
+        const name = reqPath === "/" ? "index.html" : "rehearsal.html";
+        return complete(await readFile(new URL("../../web/" + name, import.meta.url)), "text/html", 200, {
           "cross-origin-opener-policy": "same-origin",
           "cross-origin-embedder-policy": "require-corp",
         });
       }
+      if (reqPath === "/js/node.js") stats.nodeLoads++;
       if (stubs.has(reqPath)) return complete(stubs.get(reqPath), "text/javascript");
       if (staticPaths.has(reqPath)) {
         return complete(await readFile(new URL("../../web" + reqPath, import.meta.url)),
@@ -121,6 +131,7 @@ async function fixture(t, options = {}) {
       if (reqPath === "/favicon.ico") return complete("", "text/plain", 204);
       if (reqPath === "/api/config") return json({hubFeePpm:0});
       if (reqPath === "/api/demo-maintainer-key") return json({});
+      if (reqPath === "/api/challenges") return json([]);
       if (reqPath === "/api/challenges/report-counter/file") return json({
         title:"Report counter", rule:"Use the singular for one report.", repo:"local-only",
         old_rev:"wording-example", price_shannons:price, maintainer_pubkey:key,
@@ -156,8 +167,8 @@ async function fixture(t, options = {}) {
     await page.evaluate(() => window.paymentFixture.ready.release());
     await waiting(() => !!document.querySelector(".pay .primary:enabled"));
   };
-  await page.goto(origin+review);
-  await page.getByRole("heading",{name:"Review and pay"}).waitFor();
+  await page.goto(origin+(homepage?"/":review));
+  if (!homepage) await page.getByRole("heading",{name:"Review and pay"}).waitFor();
   return {page,stats,waiting,pay,setup,progress,signals,ready};
 }
 
@@ -313,4 +324,87 @@ test("a click cannot survive navigation during the last balance check", async t 
   await page.evaluate(() => window.paymentFixture.balance.release());
   await waiting(() => performance.getEntriesByName("proofdesk-buyerBalanceRead").length>0);
   assert.deepEqual(await signals(),{sends:0,records:0});
+});
+
+async function reviewLayout(page) {
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  for (const el of await page.locator(".practice-preview .button, .payment-buttons button:visible").all()) {
+    const rect = await el.boundingBox();
+    assert.ok(rect && rect.height >= 44 && rect.width >= 44);
+  }
+}
+async function snap(page, name) {
+  if (process.env.PROOFDESK_REVIEW_DIR) {
+    // The local screenshots never stand in for hosted evidence.
+    await page.evaluate(() => {
+      const mark = document.createElement("p");
+      mark.id = "preview-capture-only";
+      mark.textContent = "Local UI preview · simulated data";
+      mark.style.cssText = "margin:0;padding:4px 8px;text-align:center;background:#234b32;color:#fff;font:600 12px/1.35 system-ui";
+      document.body.prepend(mark);
+    });
+    try {
+      await page.screenshot({path:path.join(process.env.PROOFDESK_REVIEW_DIR,name+".png"),fullPage:false});
+    } finally {
+      await page.locator("#preview-capture-only").evaluate(mark => mark.remove());
+    }
+  }
+}
+
+test("the first screen gives a concrete practice case without starting a channel", async t => {
+  for (const width of [320,375,1440]) {
+    const {page,stats,signals} = await fixture(t,{width,mobile:width<500,homepage:true});
+    const practice = page.getByRole("region",{name:"Try a report without paying"});
+    await practice.getByText("1 report",{exact:true}).waitFor();
+    await practice.getByText(/No account, payment or wallet/).waitFor();
+    const jump = practice.getByRole("link",{name:"Try the offline example"});
+    assert.equal(await jump.getAttribute("href"),"/rehearsal.html");
+    await reviewLayout(page);
+    await page.waitForLoadState("networkidle");
+    assert.equal(stats.nodeLoads,0,"no Fiber node module on a fresh catalogue");
+    assert.equal(await page.evaluate(() => window.paymentFixture.verifying??0),0,"no offer verifier initialization on a fresh catalogue");
+    if(width!==320)await snap(page,"home-"+width);
+    await jump.click();
+    await page.getByRole("heading",{name:/Check a one-letter fix/}).waitFor();
+    assert.equal(stats.claims,0);
+    assert.deepEqual(await signals(),{sends:0,records:0});
+  }
+});
+
+test("the payment review shows the bounty, fee cap and maximum together on phone and desktop", async t => {
+  for (const width of [320,375,1440]) {
+    const {page,setup,pay,ready,signals} = await fixture(t,{width,mobile:width<500});
+    const terms=page.getByRole("region",{name:"Payment terms"});
+    assert.match(await terms.innerText(),/Report bounty\s+1 CKB/);
+    assert.match(await terms.innerText(),/Routing fee cap\s+0\.005 CKB/);
+    assert.match(await terms.innerText(),/Maximum payment\s+1\.005 CKB/);
+    assert.match(await terms.innerText(),/Sponsored testnet CKB/);
+    assert.equal(await pay.isDisabled(),true);
+    await reviewLayout(page);
+    if(width!==320)await snap(page,"review-"+width);
+    await setup.click();
+    await ready();
+    assert.deepEqual(await signals(),{sends:0,records:0});
+    assert.equal(await pay.isEnabled(),true);
+    await reviewLayout(page);
+  }
+});
+
+test("a missing required check does not get a verified badge, setup or payment", async t => {
+  const {page,pay,setup,signals,stats} = await fixture(t,{omitCheck:"payee"});
+  const section = page.getByRole("list",{name:"Verification summary"});
+  const incomplete=section.locator("li").filter({hasText:"Invoice terms"});
+  assert.match(await incomplete.innerText(),/Not verified/i);
+  assert.equal(await pay.isDisabled(),true);
+  assert.equal(await setup.isVisible(),false);
+  assert.equal(stats.claims,0);
+  assert.deepEqual(await signals(),{sends:0,records:0});
+});
+
+test("the lightweight home still resumes an existing intent without resending", async t => {
+  const {waiting,stats,signals} = await fixture(t,{homepage:true,previousIntent:true});
+  await waiting(() => JSON.parse(localStorage.getItem("proofdesk.purchase.previous-wording-example")).state==="failed");
+  assert.equal(stats.nodeLoads,1);
+  assert.equal(stats.claims,0);
+  assert.deepEqual(await signals(),{sends:0,records:1});
 });
