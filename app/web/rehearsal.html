@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Proofdesk | Report counter rehearsal</title>
+  <link rel="stylesheet" href="./css/rehearsal.css">
+  <script type="module" src="./js/rehearsal.js"></script>
+</head>
+<body>
+  <header>
+    <strong class="brand">Proofdesk</strong>
+    <span>Practice only. No payment.</span>
+  </header>
+  <main>
+    <section class="intro" aria-labelledby="heading">
+      <h1 id="heading">Check a one-letter fix.</h1>
+      <p class="lede">A counter says “1 reports.” Check the rule, then see whether the correction works for zero, one and two.</p>
+    </section>
+    <div class="workspace">
+      <section class="brief" aria-labelledby="brief-heading">
+        <h2 id="brief-heading">The rule</h2>
+        <p id="rule">Use the singular only for one report.</p>
+        <p id="status" role="status" aria-atomic="true">Loading the local example.</p>
+        <noscript>Enable JavaScript or run the tests from the offline ZIP.</noscript>
+        <div class="actions">
+          <button type="button" id="action" disabled>Check signature</button>
+          <button type="button" id="copy" disabled>Try an altered copy</button>
+        </div>
+      </section>
+      <section class="sheet" aria-label="Report counter">
+        <div class="sheet-head"><span>Report counter</span><strong id="version">Original sample</strong></div>
+        <div id="preview">
+          <p>Expected wording for a single item</p>
+          <strong id="expected">1 report</strong>
+          <p id="coverage">The signature covers this wording and both plural examples.</p>
+        </div>
+        <div id="results" tabindex="-1" hidden>
+          <table>
+            <caption>Three counts, two versions</caption>
+            <thead><tr><th scope="col">Expected</th><th scope="col">Original</th><th scope="col">Revised</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <p id="summary"></p>
+        </div>
+      </section>
+    </div>
+    <footer>
+      <div>
+        <h2>What did I check?</h2>
+        <p>This invented example uses a real Ed25519 signature with an included sample key. It checks the wording, not the signer’s identity. The comparison runs in your browser.</p>
+        <p>No hidden input, zero-knowledge proof, wallet, Fiber transaction or funded offer is involved.</p>
+      </div>
+      <!-- rehearsal-download -->
+    </footer>
+  </main>
+</body>
+</html>

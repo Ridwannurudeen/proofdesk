@@ -80,7 +80,9 @@ test("the bundled and standalone replay are the same benign, executable fixture"
   const kit = "synthetic-replay.zip";
   const cwd = path.join(extracted, "replay");
   extract(path.join(extracted, kit), cwd);
-  assert.deepEqual(fs.readdirSync(cwd).sort(), ["example.json", "replay.mjs"]);
+  assert.deepEqual(fs.readdirSync(cwd).sort(), ["README.txt", "SHA256SUMS.txt", "example.json", "rehearsal.html", "rehearsal.mjs", "replay.mjs", "report-count.rs"]);
+  assert.deepEqual(fs.readFileSync(path.join(out, kit)), fs.readFileSync(path.join(extracted, kit)));
+  assert.deepEqual(fs.readFileSync(path.join(out, "rehearsal.html")), fs.readFileSync(path.join(extracted, "rehearsal.html")));
   const output = execFileSync(process.execPath, ["replay.mjs"], { cwd, encoding: "utf8" });
   assert.match(output, /Old revision failed.*1 reports/);
   assert.match(output, /Fixed revision passed.*1 report/);

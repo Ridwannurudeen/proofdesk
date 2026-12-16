@@ -238,6 +238,7 @@ button.link { border: none; background: none; padding: 0; text-decoration: under
 .drawer .kv dt { margin-top: 0.4rem; }
 
 .colophon { border-top: 1px solid var(--rule); padding-top: 1rem; padding-bottom: 2rem; color: var(--ink-2); font-size: 0.85rem; }
+.colophon .rehearsal-link { display: inline-flex; min-height: 44px; align-items: center; margin-right: .25rem; font-weight: 650; }
 
 /* Version 2: which side the visitor plays, the two ways in, forms */
 .sides { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); margin: 1.25rem 0; }
@@ -251,6 +252,8 @@ button.link { border: none; background: none; padding: 0; text-decoration: under
 .form input, .form select, .form textarea { width: 100%; padding: 0.5rem; border: 1px solid var(--control); background: var(--paper); color: var(--ink); font: inherit; }
 .form .mono, .form textarea { font-family: var(--mono); font-size: 0.85rem; }
 .form .rule { margin: 0.3rem 0; font-size: 0.95rem; }
+.form .program-source { margin: .2rem 0 0; overflow-wrap: anywhere; color: var(--ink-2); font-size: .9rem; }
+.form .program-source:empty { display: none; }
 .raw-input { margin-top: 0.75rem; }
 .raw-input summary, #individual-files summary { cursor: pointer; }
 ul.plain { list-style: none; padding: 0; margin: 0.5rem 0 1rem; }

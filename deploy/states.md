@@ -160,10 +160,12 @@ verification are the manual checks below.
    Expect **Challenge signature, proof and bindings verified** twice.
    The individual challenge and signature in `challenges/` also work
    with the corresponding receipt and metadata in `samples/<id>/`.
-4. Extract `synthetic-replay.zip` and run `node replay.mjs` in its directory.
-   Expect the original label `1 reports` to fail and the corrected label
-   `1 report` to pass. This unsigned wording example is independent of
-   both sealed samples. It provides no evidence of payment or opening.
+4. Open `rehearsal.html` and choose **Try an altered copy** and **Check signature**.
+   Expect a mismatch that blocks comparison. Restore the original and check it.
+   Download and extract `synthetic-replay.zip`, then open its HTML file offline
+   or run `node replay.mjs` in its directory. The old label `1 reports` fails.
+   The revised version passes all three counts. This synthetic wording example
+   has an independent sample key. It is not a proof of payment or opening.
 5. Stop your temporary static server,
    start Proofdesk again with `sudo systemctl start proofdesk.service`,
    and repeat the smoke check.

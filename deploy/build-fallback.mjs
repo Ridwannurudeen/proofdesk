@@ -3,26 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { writeStoredZip } from "../app/web/js/kit.js";
+import { archiveName as REPLAY, rehearsalEntries } from "./build-rehearsal.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const STOCK = ["chrono-1705", "molecule-117"];
 const WEB_JS = ["public-verifier.js", "verifier.js", "util.js"];
 const WASM = ["proofdesk_verify_wasm.js", "proofdesk_verify_wasm_bg.wasm"];
 const ARCHIVE = "proofdesk-verifier.zip";
-const REPLAY = "synthetic-replay.zip";
-
-const replayScript = `import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-
-const { count, expected } = JSON.parse(readFileSync(new URL("./example.json", import.meta.url), "utf8"));
-const oldLabel = count + " reports";
-const fixedLabel = count + (count === 1 ? " report" : " reports");
-assert.notEqual(oldLabel, expected, "The original label should disagree with the example");
-assert.equal(fixedLabel, expected, "The corrected label should match the example");
-console.log("Synthetic report-count example");
-console.log("Old revision failed:", oldLabel);
-console.log("Fixed revision passed:", fixedLabel);
-`;
 
 const escapeHtml = (text) => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const read = (file) => fs.readFileSync(path.join(repo, file));
@@ -52,6 +39,9 @@ export function landingPage({ appUrl, videoFile, repoUrl }) {
   <h1>Proofdesk: video and offline verifier</h1>
   <p class="lede">Check two sealed reports in your browser without connecting to the payment service.</p>
   ${video}
+  <h2>Try a practice comparison</h2>
+  <p><a href="./rehearsal.html">Check a one-letter fix in your browser</a>. Test the original signature, try an altered copy and compare three report counts.</p>
+  <p>This invented example uses its own sample key. It does not open a sealed report, check a zero-knowledge proof or make a Fiber payment.</p>
   <h2>Check a sealed report yourself</h2>
   <ul>
     <li><a href="./verify.html">Open the verifier</a>, then choose one of the sample packages:</li>
@@ -64,7 +54,7 @@ export function landingPage({ appUrl, videoFile, repoUrl }) {
   ${appUrl ? `<p><a class="button primary" href="./${ARCHIVE}" download>Download the verifier and samples (ZIP)</a></p>` : ""}
   <p>Extract the verifier ZIP and follow README.txt to serve it locally.</p>
   <p><a href="./${REPLAY}" download>Download the synthetic replay (ZIP)</a></p>
-  <p>Extract it and run <code>node replay.mjs</code> to compare a report count before and after a wording fix. This example is separate from the two sealed reports.</p>
+  <p>Extract it and open <code>rehearsal.html</code>, or run <code>node replay.mjs</code> using Node 22 or newer.</p>
 </main>
 </body>
 </html>
@@ -108,17 +98,15 @@ export function build({ out, appUrl, videoPath, repoUrl }) {
       meta: JSON.parse(meta.toString("utf8")),
     }));
   }
-  add(REPLAY, writeStoredZip([
-    { name: "example.json", data: JSON.stringify({ count: 1, expected: "1 report" }) },
-    { name: "replay.mjs", data: replayScript },
-  ]));
+  for (const { name, data } of rehearsalEntries()) add(name, data);
   add("README.txt", `Serve this directory with Python 3 (use python on Windows):
   python3 -m http.server 8765 --bind 127.0.0.1
 Open http://127.0.0.1:8765/verify.html and choose a .package.json file
 from samples/. Select Verify proof. Repeat with the other file.
 These checks do not require a connection to Proofdesk.
 
-Extract ${REPLAY} and run node replay.mjs with Node 22 or newer.
+Open rehearsal.html for a signed practice comparison. For terminal tests,
+extract ${REPLAY} and run node replay.mjs with Node 22 or newer.
 The synthetic comparison changes "1 reports" to "1 report".
 It is independent of the signed samples and contains no sealed report.
 `);

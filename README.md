@@ -15,7 +15,37 @@ A maintainer signs a rule and sets a bounty. The browser checks that the proof a
 
 The demo has two fixed rules based on public historical bugs. Stock offers share a disposable maintainer key. The demo server and hosted prover see inputs sent through the desk, and the demo researcher’s Fiber node receives the bounty. Use public examples only.
 
-### Local verification baseline
+### Practice without a wallet
+
+The **Try a signed practice example** link in the footer opens `/rehearsal.html`.
+It checks the signature on a public example and compares a report counter before
+and after a wording change. Try the altered copy: the signature no longer matches,
+so the comparison stays blocked. Restore the original and compare zero, one and two.
+
+To try only this example from a checkout, use Node 22 or newer in the repository root.
+It needs no account, dependencies or running services:
+
+```sh
+node deploy/build-rehearsal.mjs out-practice
+```
+
+Open `out-practice/rehearsal.html` in a current browser. The page also downloads
+`synthetic-replay.zip`. Extract it and open its HTML file, or run `node replay.mjs`
+from the extracted folder. Choose a new output directory for each build.
+
+The Ed25519 signature covers the sample rule and its expected labels. The included
+public key does not identify a real maintainer. The practice path has no hidden
+input, zero-knowledge receipt, payment, funded channel or signed bounty. It is
+separate from the hosted product and cannot show that a payment or opening worked.
+
+For browser and inventory checks, install the app's locked dependencies and use
+Chrome and Python 3. From the repository root:
+
+```sh
+node --test deploy/rehearsal.test.mjs deploy/notices.test.mjs
+```
+
+### Historical local verification baseline
 
 These checks ran on 15 December 2026 in a separate Windows checkout based on `1e23546` with the website and gate changes applied. The [release gate](deploy/gate.md) used the browser verifier, a signed sample, an ordinary timestamp and local payment stand-ins. Hosted purchases and interruption recovery remain unmeasured on this build.
 

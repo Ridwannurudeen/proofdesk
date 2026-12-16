@@ -3,6 +3,7 @@
 // All text from the server or the visitor goes in through textContent (el/fill); the
 // visitor's key goes only to the WASM module in this tab.
 import { el, fill, download, sha256Hex, strip0x, sleep } from "./util.js";
+import { programField } from "./program-field.js";
 import { createKey, keyFor, myChallenges, myJobs, myKey, parseKeyFile, rememberChallenge, rememberJob, storeKey, MY_KEY_ITEM } from "./keys.js";
 import { encodeInput, hasV2, replay, signChallenge, verifyChallengeSignature } from "./verifier.js";
 
@@ -169,11 +170,10 @@ export function initV2(ui) {
 
   function newChallengeSection(progs, onPublished) {
     const box = el("section", { class: "checkpanel", "aria-labelledby": "new-h" });
-    const programSel = el("select", { id: "nc-program" }, progs.map((p) => el("option", { value: p.program }, `${p.program}: ${p.repo}`)));
+    const { select: programSel, repo, rule, current } = programField(progs);
     const priceSel = el("select", { id: "nc-price" }, [1, 2, 3, 4, 5].map((n) => el("option", { value: String(n), selected: n === 1 }, `${n} CKB`)));
     const daysIn = el("input", { id: "nc-days", type: "number", min: "1", max: "30", step: "1", value: "7", inputmode: "numeric" });
     const nameIn = el("input", { id: "nc-name", type: "text", maxlength: "60", autocomplete: "off", placeholder: "optional, at most 60 characters" });
-    const rule = el("p", { class: "rule" });
     const previewHead = el("h3", {}, "The exact file you sign");
     const preview = el("pre", { class: "mono wrap", "aria-label": "The file you will sign" });
     const msg = el("div", { role: "status" });
@@ -182,10 +182,8 @@ export function initV2(ui) {
     // very bytes, the ones on screen, and after publishing they stay on screen.
     let draft = null;
     let draftBytes = null;
-    const current = () => progs.find((p) => p.program === programSel.value);
     const refresh = () => {
       const p = current();
-      rule.textContent = p ? p.rule : "";
       const k = myKey();
       const days = Number(daysIn.value);
       const errors = [];
@@ -240,7 +238,7 @@ export function initV2(ui) {
       el("h2", { id: "new-h" }, "New challenge"),
       el("div", { class: "form" },
         el("label", { for: "nc-program" }, "Program (the rule and the code revision)"), programSel,
-        rule,
+        repo, rule,
         el("label", { for: "nc-price" }, "Bounty"), priceSel,
         el("label", { for: "nc-days" }, "Open for (days, 1 to 30)"), daysIn,
         el("label", { for: "nc-name" }, "Name"), nameIn,
