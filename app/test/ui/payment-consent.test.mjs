@@ -185,6 +185,7 @@ test("the pay control is natively disabled and does not reserve anything until s
   assert.equal(stats.claims,0);
   await setup.tap();
   assert.match(await progress.textContent(),/setting up.+no payment/i);
+  assert.equal(await page.locator(".node-status .dot").evaluate(el => getComputedStyle(el).animationName),"none");
   assert.equal(await setup.isDisabled(),true);
   assert.equal(await pay.evaluate(el=>el.disabled),true);
   assert.deepEqual(await signals(),{sends:0,records:0});
@@ -344,8 +345,10 @@ async function snap(page, name) {
       document.body.prepend(mark);
     });
     try {
+      if (name === "review-375") await page.setViewportSize({width:375,height:1024});
       await page.screenshot({path:path.join(process.env.PROOFDESK_REVIEW_DIR,name+".png"),fullPage:false});
     } finally {
+      if (name === "review-375") await page.setViewportSize({width:375,height:812});
       await page.locator("#preview-capture-only").evaluate(mark => mark.remove());
     }
   }
@@ -355,7 +358,12 @@ test("the first screen gives a concrete practice case without starting a channel
   for (const width of [320,375,1440]) {
     const {page,stats,signals} = await fixture(t,{width,mobile:width<500,homepage:true});
     const practice = page.getByRole("region",{name:"Try a report without paying"});
+    await page.getByRole("heading",{name:"Verify the evidence. Then decide."}).waitFor();
     await practice.getByText("1 report",{exact:true}).waitFor();
+    await practice.getByText("Offline practice",{exact:true}).waitFor();
+    await practice.getByText(/keep both plural labels unchanged/i).waitFor();
+    await page.getByRole("region",{name:"Testnet catalogue"}).getByText(/No new sealed report/).waitFor();
+    assert.equal(await page.locator(".intro .primary").count(),1);
     await practice.getByText(/No account, payment or wallet/).waitFor();
     const jump = practice.getByRole("link",{name:"Try the offline example"});
     assert.equal(await jump.getAttribute("href"),"/rehearsal.html");
@@ -364,7 +372,9 @@ test("the first screen gives a concrete practice case without starting a channel
     assert.equal(stats.nodeLoads,0,"no Fiber node module on a fresh catalogue");
     assert.equal(await page.evaluate(() => window.paymentFixture.verifying??0),0,"no offer verifier initialization on a fresh catalogue");
     if(width!==320)await snap(page,"home-"+width);
-    await jump.click();
+    await jump.focus();
+    assert.equal(await jump.evaluate(e=>document.activeElement===e),true);
+    await page.keyboard.press("Enter");
     await page.getByRole("heading",{name:/Check a one-letter fix/}).waitFor();
     assert.equal(stats.claims,0);
     assert.deepEqual(await signals(),{sends:0,records:0});
@@ -374,7 +384,11 @@ test("the first screen gives a concrete practice case without starting a channel
 test("the payment review shows the bounty, fee cap and maximum together on phone and desktop", async t => {
   for (const width of [320,375,1440]) {
     const {page,setup,pay,ready,signals} = await fixture(t,{width,mobile:width<500});
-    const terms=page.getByRole("region",{name:"Payment terms"});
+    const evidence = page.getByRole("region",{name:"Evidence review"});
+    assert.equal(await evidence.locator(".review-rule").innerText(),"Use the singular for one report.");
+    await evidence.getByRole("list",{name:"Verification summary"}).waitFor();
+    const payment = page.getByRole("region",{name:"Payment review"});
+    const terms=payment.getByRole("region",{name:"Payment terms"});
     assert.match(await terms.innerText(),/Report bounty\s+1 CKB/);
     assert.match(await terms.innerText(),/Routing fee cap\s+0\.005 CKB/);
     assert.match(await terms.innerText(),/Maximum payment\s+1\.005 CKB/);
