@@ -18,7 +18,6 @@ const SLOW_PAYMENT_AFTER_MS = 90000;
 const SLOW_PAYMENT_POLL_MS = 500;
 const CHANNEL_POLL_MS = 500;
 const CHANNEL_POLL_FOR_MS = 10000;
-const OFFER_INTENT_MS = 2000;
 const CLAIM_ITEM = "proofdesk.channel-claim";
 let sessionReady;
 let nodeModule;
@@ -31,6 +30,7 @@ const state = {
   nodeStarted: null, // promise: resolves with the node, rejects if it cannot start
   usable: false,
   spendable: 0n,
+  channelRevision: 0,
   scratch: false, // read-only node has throwaway keys and no sponsored channel
   funding: null,
   verifierError: null,
@@ -99,8 +99,7 @@ async function connectChannel(node, target = timings) {
   if (target.hubConnected == null) mark("hubConnected", target);
   setNodeStatus("pending", "Checking your channel and the route to the researcher…");
   const s = await node.waitUsable(undefined, readiness);
-  state.usable = true;
-  state.spendable = s.spendable;
+  updateChannelState(true, s.spendable);
   mark("channelReady", target);
 }
 
@@ -156,45 +155,37 @@ function channelError(error) {
   return error.status === 503 ? "No pre-opened payment channel is free right now. Try again or pay from your own node below." : `Could not ready a channel: ${error.message}. You can still pay from your own node.`;
 }
 
-function prepareWhileReading(ctx, token) {
-  const price = BigInt(String(ctx.challenge.price_shannons));
-  if (!state.scratch || !ctx.passed || routeReason(ctx.route, price) || purchases.all(store).length) return;
-  const intent = new AbortController();
-  state.offerIntent = intent;
-  const start = () => {
-    intent.abort();
-    ctx.readingIntent = false;
-    if (token !== state.view || ctx.paying || !state.scratch || purchases.all(store).length) return;
-    const funding = prepareChannel(timings);
-    ctx.repaint();
-    funding.catch((e) => {
-      ctx.channelError = channelError(e);
-      if (token === state.view) ctx.repaint();
-    });
-  };
-  const timer = setTimeout(() => {
-    // A direct passive page load also looks like a bot loading the URL.
-    if (!document.hidden && ctx.readingIntent) start();
-  }, OFFER_INTENT_MS);
-  intent.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
-  const interact = (event) => {
-    if (!event.isTrusted || document.hidden || !main().contains(event.target)) return;
-    if (!(event.target instanceof Element)) return;
-    if (event.target.closest(".own-node, button.link")) {
-      if (event.type === "click") {
-        intent.abort();
-        ctx.readingIntent = false;
-        ctx.repaint();
-      }
-      return;
-    }
-    if (event.target.closest("a, .pay, .crumbs, .tamper")) return;
-    if (event.type === "focusin" && !navigator.userActivation?.hasBeenActive) return;
-    start();
-  };
-  for (const type of ["wheel", "touchmove", "click", "focusin"]) {
-    document.addEventListener(type, interact, { signal: intent.signal, passive: true });
+function liveOffer(ctx, token) {
+  return token === state.view && location.hash === ctx.reviewHash;
+}
+
+function trustedPress(event, button) {
+  return event?.isTrusted && event.currentTarget === button && button.isConnected && !button.disabled;
+}
+
+function maySetUp(ctx, token) {
+  return liveOffer(ctx, token) && ctx.variant === "genuine" && ctx.passed &&
+    !ctx.paying && !ctx.payRefused && state.scratch && !state.funding &&
+    !purchases.all(store).length && !routeReason(ctx.route, BigInt(String(ctx.challenge.price_shannons)));
+}
+
+async function setupForOffer(ctx, token, event) {
+  if (!trustedPress(event, ctx.setupButton) || !maySetUp(ctx, token)) return;
+  ctx.channelError = null;
+  const funding = prepareChannel(timings);
+  ctx.repaint();
+  try {
+    await funding;
+  } catch (e) {
+    ctx.channelError = channelError(e);
+    if (liveOffer(ctx, token)) ctx.repaint();
   }
+}
+
+function updateChannelState(usable, spendable = 0n) {
+  if (state.usable !== usable || state.spendable !== spendable) state.channelRevision++;
+  state.usable = usable;
+  state.spendable = spendable;
 }
 
 async function watchNode(node) {
@@ -202,7 +193,7 @@ async function watchNode(node) {
     try {
       await connectChannel(node);
     } catch (e) {
-      state.usable = false;
+      updateChannelState(false);
       setNodeStatus("fail", `Payment channel not usable yet: ${e.message}. Retrying…`);
       await sleep(5000);
     }
@@ -213,16 +204,15 @@ async function watchNode(node) {
   // channel's state actually changed.
   for (;;) {
     await sleep(5000);
-    const before = `${state.usable}/${state.spendable}`;
+    const before = state.channelRevision;
     try {
       if (!(await node.hubConnected())) await node.connectHub(10000);
       const s = await node.status();
-      state.usable = s.connected && s.channels > 0;
-      state.spendable = s.spendable;
+      updateChannelState(s.connected && s.channels > 0, s.spendable);
     } catch {
-      state.usable = false;
+      updateChannelState(false);
     }
-    if (`${state.usable}/${state.spendable}` !== before) refreshNodeStatus();
+    if (state.channelRevision !== before) refreshNodeStatus();
   }
 }
 
@@ -615,7 +605,7 @@ async function purchaseScreen(token, challengeId, opts) {
   if (rec?.state === "settled" && ctx.variant === "genuine") return reportScreen(token, ctx, rec);
 
   const genuine = ctx.variant === "genuine";
-  ctx.readingIntent = Boolean(navigator.userActivation?.hasBeenActive || store.getItem(CLAIM_ITEM));
+  ctx.reviewHash = location.hash;
   const original = offerHref(challengeId, ctx.offer.offer_id);
   const actions = el("div");
   const progress = el("p", { id: "payment-progress", class: "payment-progress muted small", role: "status", "aria-live": "polite", "aria-atomic": "true" });
@@ -687,39 +677,49 @@ async function purchaseScreen(token, challengeId, opts) {
     el("p", {}, el("button", { type: "button", class: "link", onclick: () => openEvidence(ctx) }, "Open the evidence")),
     genuine && ctx.passed ? ownNodeBox(ctx, token) : null,
   );
-  if (genuine && !rec) prepareWhileReading(ctx, token);
+}
+
+function readyToPay(price) {
+  return state.node && !state.scratch && !state.funding && state.usable &&
+    state.spendable >= price + maxFeeFor(price);
 }
 
 function payControls(ctx, rec, token) {
   const price = BigInt(String(ctx.challenge.price_shannons));
   const busy = rec && (["intent", "sent", "settled"].includes(rec.state) || ctx.paymentStage === "success");
   if (rec && !busy) return { controls: progressView(ctx, rec), words: "" };
-  const needsChannel = state.scratch || Boolean(state.funding);
   const routeProblem = routeReason(ctx.route, price);
   const hasPurchase = state.scratch && purchases.all(store).length > 0;
-  const queueable = !rec && !ctx.paying && !ctx.payRefused && ctx.passed && !routeProblem && !hasPurchase && needsChannel;
   let reason = null;
-  if (rec?.state === "settled" || ctx.paymentStage === "opening") reason = "Opening the report with the revealed key…";
-  else if (ctx.paymentStage === "success") reason = "Payment settled. Checking the revealed key…";
-  else if (rec?.state === "sent") reason = rec.slow ? "Still waiting for settlement. This browser resumes checking without resending while it retains the purchase record." : "Payment sent. Waiting for the payment to settle…";
-  else if (rec?.state === "intent") reason = ctx.paying && !rec.send_error && ctx.paymentStage !== "checking" ? "Sending payment through your channel…" : "Checking whether your payment was sent…";
-  else if (ctx.payRefused) reason = `Not paid, no money moved: ${ctx.payRefused}. Reload the page to check the offer again.`;
-  else if (ctx.paying && !state.usable && needsChannel) reason = "Payment queued. Getting your payment channel ready…";
-  else if (ctx.paying) reason = "Checking the offer again before paying…";
-  else if (!ctx.passed) reason = "A check failed. Paying is disabled for this offer.";
+  if (rec?.state === "settled" || ctx.paymentStage === "opening") reason = "Opening the report with the revealed key.";
+  else if (ctx.paymentStage === "success") reason = "Payment settled. Checking the revealed key.";
+  else if (rec?.state === "sent") reason = rec.slow ? "Still waiting for settlement. This browser resumes checking without resending while it retains the purchase record." : "Payment sent. Waiting for the payment to settle.";
+  else if (rec?.state === "intent") reason = ctx.paying && !rec.send_error && ctx.paymentStage !== "checking" ? "Sending payment through your channel." : "Checking whether your payment was sent.";
+  else if (ctx.payRefused) reason = `This click sent no payment: ${ctx.payRefused}. Reload the page to review again.`;
+  else if (ctx.paying) reason = "Checking the offer again before paying.";
+  else if (ctx.variant !== "genuine" || !ctx.passed) reason = "A check failed. Paying is disabled for this offer.";
   else if (routeProblem) reason = routeProblem;
   else if (hasPurchase) reason = "This browser has a purchase record and no browser payment channel. You can pay from your own node.";
-  else if (needsChannel) reason = ctx.channelError ?? (state.funding || ctx.readingIntent ? "Getting your payment channel ready…" : "Press Pay to prepare your payment channel.");
-  else if (!state.scratch && !state.usable) reason = "Waiting for your payment channel to be ready…";
-  else if (!state.scratch && state.spendable < price + maxFeeFor(price)) reason = `Your channel has ${ckb(state.spendable)}, not enough for this bounty plus routing fee.`;
-  const button = !rec || ctx.paying ? (ctx.payButton ??= el("button", { type: "button", class: "primary", "aria-describedby": "payment-progress", onclick: () => pay(ctx, token) }, `Pay ${ckb(price)} & open`)) : null;
-  if (button) {
-    button.disabled = reason != null && !queueable;
-    if (queueable) button.setAttribute("aria-disabled", "true");
-    else button.removeAttribute("aria-disabled");
+  else if (purchases.blocking(store, ctx.challengeId)) reason = "This challenge already has a purchase in this browser.";
+  else if (state.funding) reason = "Setting up your payment channel. No payment will be sent.";
+  else if (state.scratch) reason = ctx.channelError ?? "Set up your payment channel first. Setup does not pay for this report.";
+  else if (!state.node || !state.usable) reason = ctx.channelError ?? "Waiting for your payment channel to be ready.";
+  else if (!readyToPay(price)) reason = `Your channel has ${ckb(state.spendable)}, not enough for this bounty plus routing fee.`;
+  const showActions = !rec || ctx.paying;
+  if (showActions && !ctx.paymentButtons) {
+    ctx.setupButton = el("button", { type: "button", "aria-describedby": "payment-progress",
+      onclick: event => setupForOffer(ctx, token, event) }, "Set up payment channel");
+    ctx.payButton = el("button", { type: "button", class: "primary", "aria-describedby": "payment-progress",
+      onclick: event => pay(ctx, token, event) }, `Pay ${ckb(price)} & open`);
+    ctx.paymentButtons = el("div", { class: "buttons payment-buttons" }, ctx.setupButton, ctx.payButton);
   }
-  const fallback = !rec && !ctx.paying && ((reason && !queueable) || ctx.channelError) && ctx.passed && state.cfg?.recordedRun ? el("p", { class: "payment-fallback small" }, el("a", { href: "#/recorded" }, "See a recorded run instead"), " (a recording of an earlier real purchase, clearly marked; nothing is paid).") : null;
-  return { controls: button, words: reason ?? "One payment, routed through the Proofdesk hub to the researcher. Keep the purchase record in this browser to resume without resending.", fallback };
+  if (showActions) {
+    ctx.setupButton.hidden = !ctx.passed || Boolean(rec) || ctx.paying || !state.scratch || hasPurchase || Boolean(routeProblem);
+    ctx.setupButton.disabled = ctx.setupButton.hidden || !maySetUp(ctx, token);
+    ctx.payButton.disabled = Boolean(reason) || !liveOffer(ctx, token);
+  }
+  const fallback = !rec && !ctx.paying && reason && ctx.passed && state.cfg?.recordedRun ? el("p", { class: "payment-fallback small" }, el("a", { href: "#/recorded" }, "See a recorded run instead"), " (a recording of an earlier real purchase, clearly marked; nothing is paid).") : null;
+  return { controls: showActions ? ctx.paymentButtons : null, words: reason ?? "Your channel is ready. Pay sends one payment. Keep the purchase record in this browser to resume without resending.", fallback };
 }
 
 function progressView(ctx, rec) {
@@ -915,13 +915,33 @@ async function recheck(ctx) {
   }
 }
 
-async function pay(ctx, token = state.view) {
-  if (ctx.paying) return;
-  // Pay stays off while the offer is checked again, and nothing is sent if the visitor has
-  // moved to another screen in the meantime.
+async function pay(ctx, token, event) {
+  if (!trustedPress(event, ctx.payButton) || !liveOffer(ctx, token) || ctx.paying ||
+      ctx.payRefused || ctx.variant !== "genuine" || !ctx.passed ||
+      purchases.get(store, ctx.offer.offer_id) || purchases.blocking(store, ctx.challengeId)) return;
+  const price = BigInt(String(ctx.challenge.price_shannons));
+  if (routeReason(ctx.route, price) || !readyToPay(price)) {
+    ctx.repaint();
+    return;
+  }
+
+  // This consent applies only to the visible review, current connection and fee cap.
+  // Never start or wait for setup here. Any loss of readiness needs a new review.
+  const node = state.node;
+  const revision = state.channelRevision;
+  const feeCap = maxFeeFor(price);
+  const stillReady = () => node === state.node && revision === state.channelRevision &&
+    feeCap === maxFeeFor(price) && readyToPay(price);
+  const refuse = why => {
+    ctx.paying = false;
+    if (liveOffer(ctx, token)) {
+      if (why) ctx.payRefused = why;
+      ctx.repaint();
+    }
+  };
+
   ctx.paying = true;
-  ctx.channelError = null;
-  if (timings.payPressed != null && !state.funding) {
+  if (timings.payPressed != null) {
     const fields = ["nodeStarted", "offerLoadStarted", "offerChecksDone"];
     if (timings.reportShown == null) {
       fields.push("channelPreparationStarted", "channelClaimed", "channelImported", "scratchStopped", "fundedNodeStarted", "hubConnected", "channelReadiness", "channelReady");
@@ -931,52 +951,23 @@ async function pay(ctx, token = state.view) {
   ctx.timings = timings;
   mark("payPressed");
   ctx.repaint();
-  const fundingAtPay = state.funding;
-  let again;
-  if (!fundingAtPay) {
-    again = await recheck(ctx);
-    mark("checksRepeated", ctx.timings);
-  }
-  if (token === state.view && (fundingAtPay || (again.ok && (state.scratch || state.funding)))) {
-    try {
-      const funding = fundingAtPay ?? prepareChannel(ctx.timings);
-      ctx.repaint();
-      await funding;
-    } catch (e) {
-      ctx.paying = false;
-      ctx.channelError = channelError(e);
-      if (token === state.view) ctx.repaint();
-      return;
-    }
-    if (token === state.view) {
-      again = await recheck(ctx);
-      if (fundingAtPay) mark("checksRepeated", ctx.timings);
-      mark("fundedChecksDone", ctx.timings);
-    }
-  }
-  if (token !== state.view) {
-    ctx.paying = false;
-    return;
-  }
-  if (!again.ok) {
-    ctx.paying = false;
-    ctx.payRefused = again.why;
-    ctx.repaint();
-    return;
-  }
-  const price = BigInt(String(ctx.challenge.price_shannons));
-  if (!state.usable || state.spendable < price + maxFeeFor(price)) {
-    ctx.paying = false;
-    ctx.repaint();
-    return;
-  }
-  const channels = await state.node.hubChannels().catch(() => []);
+
+  const again = await recheck(ctx);
+  mark("checksRepeated", ctx.timings);
+  if (!liveOffer(ctx, token)) return refuse();
+  if (!again.ok) return refuse(again.why);
+  if (!stillReady()) return refuse("the payment channel changed while you were confirming");
+
+  const channels = await node.hubChannels().catch(() => null);
   mark("buyerBalanceRead", ctx.timings);
-  if (token !== state.view) {
-    ctx.paying = false;
-    return;
-  }
-  const eligible = channels.filter((c) => c.enabled && c.state.state_name === "ChannelReady" && !c.funding_udt_type_script);
+  if (!liveOffer(ctx, token)) return refuse();
+  if (!stillReady()) return refuse("the payment channel changed while you were confirming");
+
+  const eligible = (Array.isArray(channels) ? channels : []).filter((c) =>
+    c?.enabled === true && c.state?.state_name === "ChannelReady" && !c.funding_udt_type_script);
+  const available = eligible.reduce((sum, c) => sum + (rpcQuantity(c.local_balance) ?? 0n), 0n);
+  if (!eligible.length || available < price + feeCap) return refuse("a ready channel with enough balance could not be confirmed");
+
   const channel = eligible.length === 1 ? eligible[0] : null;
   const balance = rpcQuantity(channel?.local_balance);
   const buyerChannel = channel && balance != null ? { id: channel.channel_id, balance: balance.toString(), amount: price.toString() } : null;
@@ -994,12 +985,12 @@ async function pay(ctx, token = state.view) {
   history.replaceState(null, "", offerHref(ctx.challengeId, ctx.offer.offer_id));
   ctx.repaint();
   let sent;
-  const path = state.node.paymentRoute === "trampoline" && ctx.fields.payee === strip0x(state.cfg.researcherPubkey)
+  const path = node.paymentRoute === "trampoline" && ctx.fields.payee === strip0x(state.cfg.researcherPubkey)
     ? "trampoline" : "full route";
   ctx.timings.paymentRoute = path;
   mark("sendingPayment", ctx.timings);
   try {
-    const result = await state.node.sendPayment(ctx.invoice, maxFeeFor(price), path);
+    const result = await node.sendPayment(ctx.invoice, feeCap, path);
     if (strip0x(result.payment_hash) !== ctx.fields.paymentHash) throw new Error("the node returned a different payment hash");
     mark("paymentSent", ctx.timings);
     sent = result;
@@ -1443,7 +1434,6 @@ function go(hash) {
 
 async function route() {
   const token = ++state.view;
-  state.offerIntent?.abort();
   state.repaintPay = null;
   closeEvidence(false);
   menu.setAttribute("aria-expanded", "false");

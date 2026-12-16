@@ -112,6 +112,13 @@ npm --prefix app run test:ui
 npm --prefix app run test:v2ui
 ```
 
+To verify only the local payment controls, run `npm --prefix app run test:payment-consent`.
+It exercises the actual review page with a simulated channel, fixed dummy terms and no network.
+The channel setup control may reserve a sponsored channel in a deployed build, but it does not
+initiate a payment. Pay stays disabled until the channel is ready, then needs a new activation.
+The test covers touch, keyboard, rapid duplicate clicks, navigation and readiness changes.
+These checks do not verify Fiber settlement or qualify a hosted deployment.
+
 The UI suites require Chrome or Chromium. Set `PROOFDESK_CHROME` to its executable path if the runner cannot find it. The suites start their own local app and stand-in hub. Browser node setup can still use CKB testnet RPC. For Rust rule and sealing tests, use a Rust toolchain in Linux or WSL and run:
 
 ```bash

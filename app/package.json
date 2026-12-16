@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node server/index.mjs",
     "test": "node --test test/unit/*.test.mjs",
+    "test:payment-consent": "node --test test/ui/payment-consent.test.mjs",
     "test:ui": "node test/ui/run.mjs",
     "test:e2e": "node test/e2e/run.mjs",
     "test:v2ui": "node test/ui/v2.mjs",
