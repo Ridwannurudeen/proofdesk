@@ -12,7 +12,7 @@ The local browser tests use the separate app shell and a mock offer. A workflow 
 
 ## Try it as a maintainer
 
-1. [Open Proofdesk on Testnet](https://proofdesk.gudman.xyz) and review the sealed timestamp report. Check the signed rule, proof and invoice.
+1. [Open the Proofdesk work desk on Testnet](https://proofdesk.gudman.xyz/app) and review the sealed timestamp report. Check the signed rule, proof and invoice.
 2. Try the altered proof. The browser rejects the copy and blocks payment.
 3. Return to the genuine offer. If you choose to buy, the browser pays over Fiber with sponsored Testnet CKB once the channel is ready.
 4. Compare the result across the two revisions. The offline replay kit contains the plaintext report.

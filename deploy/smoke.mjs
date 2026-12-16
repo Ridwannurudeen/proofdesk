@@ -58,17 +58,21 @@ async function smoke() {
     assert.equal(ckb.protocol, "https:", "/api/config: HTTPS requires an HTTPS CKB RPC");
   }
 
-  const page = await get("/", ["text/html"]);
-  await page.arrayBuffer();
+  const landing = await (await get("/", ["text/html"])).text();
+  assert(landing.includes('src="/js/landing.js"') && !landing.includes("/js/app.js"),
+    "/: expected the public landing page, which must not start the work desk");
+  await (await get("/rehearsal.html", ["text/html"])).arrayBuffer();
+  const page = await get("/app", ["text/html"]);
+  assert((await page.text()).includes('src="/js/app.js"'), "/app: expected the work desk");
   const directives = new Map(page.headers.get("content-security-policy").split(";").filter((part) => part.trim()).map((part) => {
     const [name, ...values] = part.trim().split(/\s+/);
     return [name, values];
   }));
-  assert(directives.get("script-src")?.includes("'wasm-unsafe-eval'"), "/: CSP does not allow WASM");
+  assert(directives.get("script-src")?.includes("'wasm-unsafe-eval'"), "/app: CSP does not allow WASM");
   const connections = directives.get("connect-src");
   for (const url of [ws, ckb]) {
     assert(connections?.some((value) => URL.canParse(value) && new URL(value).origin === url.origin),
-      `/: CSP connect-src omits the ${url.protocol} endpoint`);
+      `/app: CSP connect-src omits the ${url.protocol} endpoint`);
   }
 
   const list = await json("/api/challenges");

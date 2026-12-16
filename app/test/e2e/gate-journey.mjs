@@ -10,7 +10,7 @@ import { chromium } from "playwright-core";
 import { createApp } from "../../server/index.mjs";
 import { loadConfig } from "../../server/config.mjs";
 import { findChrome } from "../../tools/lib.mjs";
-import { payEnabled } from "./hosted-journey.mjs";
+import { payEnabled, setUpChannel } from "./hosted-journey.mjs";
 
 const stock = /^#\/c\/(chrono-1705|molecule-117)$/;
 const stockIds = ["chrono-1705", "molecule-117"];
@@ -154,22 +154,34 @@ async function measure(page, result, view, targets) {
 }
 
 async function openOffer(page, base, result) {
-  await navigate(page, base.href);
+  const app = new URL("/app", base);
+  await navigate(page, app.href);
   const offer = page.locator("main a.primary").and(page.getByRole("link", { name: catalogueOffer }));
+  const jump = page.getByRole("button", { name: "Go to the testnet catalogue", exact: true });
+  const height = result.viewport === "phone" ? phone.height : desktop.height;
+  const onScreen = (box) => box && box.y >= 0 && box.y + box.height <= height;
   await offer.waitFor();
-  const box = await offer.boundingBox();
-  assert.ok(box && box.y >= 0 && box.y + box.height <= (result.viewport === "phone" ? phone.height : desktop.height),
-    "stock offer is outside the first screen");
+  // The practice case leads the work desk and the catalogue below it is one named press away.
+  const practice = await page.locator("main .work-desk h1").boundingBox();
+  assert.ok(onScreen(practice), "the practice case does not lead the first screen");
+  assert.ok(onScreen(await jump.boundingBox()), "the catalogue control is outside the first screen");
+  assert.ok(practice.y < (await offer.boundingBox()).y, "the practice case must come before the testnet offer");
   result.firstScreenMs = round(await page.evaluate(() => new Promise((resolve) =>
     requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now()))))));
+  await jump.click();
+  await page.waitForFunction(() => document.activeElement?.id === "market-title");
+  await page.waitForFunction((selector) => {
+    const box = document.querySelector(selector)?.getBoundingClientRect();
+    return box && box.top >= 0 && box.bottom <= innerHeight;
+  }, "main .featured a.primary").catch(() => assert.fail("the catalogue control did not bring the stock offer fully into view"));
   const href = await offer.getAttribute("href");
   assert.match(href, stock);
   result.challenge = href.slice(4);
   if (result.kind === "read") {
-    await measure(page, result, "catalogue", [["Review the sealed report", offer]]);
+    await measure(page, result, "catalogue", [["Go to the testnet catalogue", jump], ["Review the sealed report", offer]]);
     // Read the catalogue link without activating it. A trusted click makes the
     // product prepare a funded channel even when the visitor never presses Pay.
-    await navigate(page, new URL(href, base).href);
+    await navigate(page, new URL(href, app).href);
   } else {
     await offer.click();
   }
@@ -193,7 +205,7 @@ async function openOffer(page, base, result) {
 
 async function readJourney(page, base, result) {
   await openOffer(page, base, result);
-  await navigate(page, new URL("#/desk/chrono-1705", base).href);
+  await navigate(page, new URL("/app#/desk/chrono-1705", base).href);
   await page.getByRole("heading", { name: "Researcher's desk", exact: true }).waitFor();
   await page.locator("#in-format").fill("%Y-%m-%dT%H:%M:%S");
   await page.locator("#in-text").fill("2025-06-03T13:48:36");
@@ -231,6 +243,7 @@ async function verifyOpened(page) {
 }
 
 async function interrupted(page, open, close, result) {
+  await setUpChannel(page);
   await (await payEnabled(page)).click();
   // The app records paymentSent only after Fiber accepts the send or the
   // payment appears in a status lookup. The earlier sending mark is pre-RPC.
@@ -356,6 +369,7 @@ async function runSession(browser, base, result, ckbRpc, fixture, profile) {
       await openOffer(page, base, result);
       if (result.kind === "interrupted") result.verdict = await interrupted(page, open, close, result);
       else {
+        await setUpChannel(page);
         await (await payEnabled(page)).click();
         await verifyOpened(page);
       }

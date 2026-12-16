@@ -36,6 +36,7 @@ jobs:
           import { chromium } from "playwright-core";
           import { findChrome } from "./tools/lib.mjs";
           const site = process.env.SITE.replace(/\/$/, "");
+          const app = `${site}/app`;
           const out = process.env.OUT;
           const browser = await chromium.launch({ executablePath: findChrome(), headless: true });
           const sizes = [["d", { viewport: { width: 1440, height: 900 } }], ["m", { viewport: { width: 375, height: 812 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }]];
@@ -55,16 +56,18 @@ jobs:
               await page.screenshot({ path: `${out}/${name}-${tag}.png`, fullPage: true });
               console.log(tag, name, "content visible after ms:", content);
             };
-            await shoot("home", `${site}/#/`, "main .featured a.primary");
+            await shoot("landing", `${site}/`, "#landing-verify:enabled");
+            await shoot("rehearsal", `${site}/rehearsal.html`, "#action:enabled");
+            await shoot("home", `${app}#/`, "main .featured a.primary");
             const offer = await page.getByRole("link", { name: /^Review the sealed report ·/ }).getAttribute("href");
             if (!/^#\/c\/(chrono-1705|molecule-117)$/.test(offer)) throw new Error("Missing stock offer");
-            await shoot("offer", `${site}/${offer}`, "main .pay");
+            await shoot("offer", `${app}${offer}`, "main .pay");
             const altered = await page.getByRole("link", { name: "Try a tampered proof", exact: true }).getAttribute("href");
             if (!altered?.startsWith("#/o/") || !altered.endsWith("/altered-proof")) throw new Error("Missing offer-specific proof link");
-            await shoot("offer-altered", `${site}/${altered}`, "main .alteration");
-            await shoot("desk", `${site}/#/desk/chrono-1705`, "#input-h");
-            await shoot("maintainer", `${site}/#/maintainer`, "#key-h");
-            await shoot("recorded-empty-fixture", `${site}/#/recorded`, 'main h1:text-is("No recorded run")');
+            await shoot("offer-altered", `${app}${altered}`, "main .alteration");
+            await shoot("desk", `${app}#/desk/chrono-1705`, "#input-h");
+            await shoot("maintainer", `${app}#/maintainer`, "#key-h");
+            await shoot("recorded-empty-fixture", `${app}#/recorded`, 'main h1:text-is("No recorded run")');
             await shoot("verify", `${site}/verify.html`, "main h1");
             await ctx.close();
           }

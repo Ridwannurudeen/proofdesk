@@ -227,6 +227,28 @@ test("smoke checks the real app and WASM with GET only, and rejects a damaged si
   });
 });
 
+test("smoke requires the landing page at the root and the work desk at /app", async (t) => {
+  const { cfg } = await setup(t);
+  const { server } = await createApp(cfg);
+  const swaps = new Map();
+  server.prependListener("request", (req) => {
+    if (swaps.has(req.url)) req.url = swaps.get(req.url);
+  });
+  const base = await listen(t, server);
+  for (const [route, served, reason] of [
+    ["/", "/app", /^Smoke failed: \/: expected the public landing page/],
+    ["/app", "/", /^Smoke failed: \/app: expected the work desk/],
+  ]) {
+    swaps.set(route, served);
+    await assert.rejects(run("smoke", [base], {}), (e) => {
+      assert.equal(e.code, 1);
+      assert.match(e.stderr, reason);
+      return true;
+    });
+    swaps.clear();
+  }
+});
+
 test("smoke rejects a proxy response missing security headers", async (t) => {
   const base = await listen(t, http.createServer((_, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -261,6 +283,8 @@ test("smoke enforces separate cache policies for pages, API responses and verifi
 
   for (const [route, cache] of [
     ["/", "public, max-age=300"],
+    ["/rehearsal.html", "public, max-age=300"],
+    ["/app", "public, max-age=300"],
     [`/api/challenges/${PROGRAMS[0]}/signature`, "public, max-age=300"],
     [script, "no-store"],
     [script, "private, max-age=300"],
@@ -300,7 +324,7 @@ test("rehearse distinguishes the four states without leasing or spending", async
   for (const [verdict, expected] of [
     ["A", /A: All online/],
     ["B", /B: GPU worker offline/],
-    ["C", /C: Receiving node unavailable.*#\/recorded/],
+    ["C", /C: Receiving node unavailable\. Open http:\/\/127\.0\.0\.1:\d+\/app#\/recorded\.$/m],
     ["D", /D: App unavailable/],
   ]) {
     state = verdict;

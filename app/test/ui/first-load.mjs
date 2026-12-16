@@ -82,7 +82,7 @@ try {
   for (const visit of ["cold", "warm"]) {
     requests.length = 0;
     await cdp.send("Tracing.start", { categories: "devtools.timeline,blink.user_timing" });
-    const loaded = await page.goto(origin, { timeout: 60000 });
+    const loaded = await page.goto(origin + "/app", { timeout: 60000 });
     assert.equal(loaded.status(), 200);
     const { frameTree } = await cdp.send("Page.getFrameTree");
     await page.waitForFunction(() => performance.getEntriesByName("sealed-offer-painted").length, null, { timeout: 60000 });
@@ -107,16 +107,19 @@ try {
       beforeOffer: offerRequests.length, beforeLoad: loadRequests.length,
       yamlBeforeOffer: offerRequests.filter((r) => r.path.startsWith("/vendor/yaml/")).length,
     }));
-    for (const required of ["/", "/api/challenges"]) {
+    for (const required of ["/app", "/api/challenges"]) {
       assert.ok(offerRequests.some(({ path }) => path === required), `trace missed ${required}`);
     }
-    assert.ok(offerRequests.length <= 19, `started ${offerRequests.length} requests before the offer rendered`);
+    // 21 since the work desk redesign added /css/review-desk.css and its two fonts,
+    // /css/fonts/PublicSans-Regular.woff2 and /css/fonts/PublicSans-SemiBold.woff2.
+    assert.ok(offerRequests.length <= 21, `started ${offerRequests.length} requests before the offer rendered`);
     assert.deepEqual(offerRequests.filter(({ path }) => /^\/(vendor(?:-bundle)?\/|wasm\/|js\/node\.js$)/.test(path)), [],
       "Fiber and verifier assets must stay off the first offer's request path");
   }
 
   for (const [asset, cache] of [
     ["/", "no-store"],
+    ["/app", "no-store"],
     ["/verify.html", "no-store"],
     ["/api/challenges", "no-store"],
     ["/api/config", "no-store"],

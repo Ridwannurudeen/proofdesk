@@ -63,6 +63,7 @@ const cfg = loadConfig({
 const { server } = await createApp(cfg);
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${server.address().port}`;
+const app = `${origin}/app`;
 const worker = {
   next: () => fetch(`${origin}/api/worker/next`, { headers: { authorization: `Bearer ${token}` } }),
   post: (id, what, body) => fetch(`${origin}/api/worker/jobs/${id}/${what}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) }),
@@ -98,7 +99,7 @@ let myPub;
 
 try {
   await step("the challenges page has a way in for each side and shows the role", async () => {
-    await page.goto(origin + "/#/");
+    await page.goto(app + "#/");
     await page.getByRole("link", { name: "Write a challenge" }).waitFor({ timeout: 60000 });
     await page.getByRole("link", { name: "Open the researcher's desk" }).waitFor();
     assert.match(await page.locator("#role").textContent(), /Visitor/);
@@ -199,7 +200,7 @@ try {
   });
 
   await step("desk: the challenge is checked in the browser; the prover state is shown honestly", async () => {
-    await page.goto(`${origin}/#/desk/${challengeId}`);
+    await page.goto(`${app}#/desk/${challengeId}`);
     await page.getByRole("heading", { name: "Researcher's desk" }).waitFor({ timeout: 30000 });
     assert.match(await page.locator("#role").textContent(), /Researcher/);
     const rows = await page.locator(".checks li").evaluateAll((ls) => ls.map((l) => `${l.className}:${l.querySelector(".label").textContent}`));
@@ -342,8 +343,8 @@ try {
     const keep = fs.readFileSync(vfile);
     fs.rmSync(vfile);
     try {
-      await page.goto(`${origin}/#/`);
-      await page.goto(`${origin}/#/o/${challengeId}/${rec}`);
+      await page.goto(`${app}#/`);
+      await page.goto(`${app}#/o/${challengeId}/${rec}`);
       await page.getByRole("heading", { name: /Report opened|The report did not open/ }).waitFor({ timeout: 30000 });
       assert.equal(await page.getByRole("heading", { name: "No offer to buy yet" }).count(), 0);
     } finally {
@@ -365,8 +366,8 @@ try {
     await page.route(`**/api/challenges/${fid}/signature`, (r) => r.fulfill({ status: 200, contentType: "text/plain", body: sign(bytes, demo.key) + "\n" }));
     await page.route(`**/api/offers/next?challenge=${fid}*`, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ offer, decoy_invoice: null }) }));
     try {
-      await page.goto(`${origin}/#/`);
-      await page.goto(`${origin}/#/c/${fid}`);
+      await page.goto(`${app}#/`);
+      await page.goto(`${app}#/c/${fid}`);
       await page.getByRole("heading", { name: "Review and pay" }).waitFor({ timeout: 30000 });
       const sigRow = page.locator(".checks li", { hasText: "Challenge file is signed by your key" });
       assert.equal(await sigRow.getAttribute("class"), "fail", "the demo key was used for a visitor id");
@@ -379,8 +380,8 @@ try {
   await step("a browser without the key sees that it cannot buy, and the checks fail", async () => {
     const saved = await page.evaluate(() => localStorage.getItem("proofdesk.maintainerKey"));
     await page.evaluate(() => localStorage.removeItem("proofdesk.maintainerKey"));
-    await page.goto(`${origin}/#/`);
-    await page.goto(`${origin}/#/c/${challengeId}`);
+    await page.goto(`${app}#/`);
+    await page.goto(`${app}#/c/${challengeId}`);
     await page.getByRole("heading", { name: "Review and pay" }).waitFor({ timeout: 30000 });
     await page.getByText(/This browser holds no key for it/).waitFor();
     const sigRow = await page.locator(".checks li", { hasText: "Challenge file is signed by your key" }).getAttribute("class");
@@ -390,16 +391,16 @@ try {
 
   await step("phone width, keyboard labels and reduced motion on both new screens", async () => {
     // r4-10: on a wide screen the maintainer screen's two columns start at the same height
-    await page.goto(`${origin}/#/`);
-    await page.goto(`${origin}/#/maintainer`);
+    await page.goto(`${app}#/`);
+    await page.goto(`${app}#/maintainer`);
     await page.locator("#nc-program").waitFor();
     const ys = await page.locator("main .split > *").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
     assert.equal(ys[0], ys[1], `maintainer columns start at ${ys.join(" vs ")}`);
     await page.setViewportSize({ width: 375, height: 800 });
     await page.emulateMedia({ reducedMotion: "reduce" });
     for (const hash of ["#/maintainer", `#/desk/${challengeId}`]) {
-      await page.goto(`${origin}/#/`);
-      await page.goto(`${origin}/${hash}`);
+      await page.goto(`${app}#/`);
+      await page.goto(`${app}${hash}`);
       await page.locator("h1").first().waitFor({ timeout: 30000 });
       await page.waitForTimeout(500);
       const w = await page.evaluate(() => document.documentElement.scrollWidth);
@@ -409,8 +410,8 @@ try {
       const anim = await page.evaluate(() => getComputedStyle(document.querySelector(".node-status .dot")).animationName);
       assert.equal(anim, "none");
     }
-    await page.goto(`${origin}/#/`);
-    await page.goto(`${origin}/#/maintainer`);
+    await page.goto(`${app}#/`);
+    await page.goto(`${app}#/maintainer`);
     await page.locator("#nc-program").waitFor();
     await page.focus("#nc-program");
     await page.keyboard.press("Tab");

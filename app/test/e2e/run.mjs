@@ -48,6 +48,7 @@ const cfg = loadConfig({ ...process.env, PROOFDESK_RESEARCHER_PUBKEY: process.en
 const { server, catalog } = await createApp(cfg);
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${server.address().port}`;
+const app = `${origin}/app`;
 const pool = new Pool(cfg.poolDir);
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "proofdesk-e2e-"));
 const downloads = fs.mkdtempSync(path.join(os.tmpdir(), "proofdesk-e2e-dl-"));
@@ -94,7 +95,7 @@ try {
   const poolBefore = pool.count();
   await step("page loads cross-origin isolated without claiming a pooled channel", async () => {
     assert.ok(poolBefore > 0, "the pool is empty; run tools/fill-pool.mjs first");
-    await page.goto(origin + "/");
+    await page.goto(app + "#/desk"); // the catalogue alone does not start the node
     await page.waitForFunction(() => window.proofdesk?.state.node, null, { timeout: 60000 });
     assert.equal(await page.evaluate(() => self.crossOriginIsolated), true);
     assert.equal(await page.evaluate(() => window.proofdesk.state.scratch), true);
@@ -291,7 +292,7 @@ try {
     });
     await step("a second tab is refused its own copy of the node", async () => {
       const tab = await ctx.newPage();
-      await tab.goto(origin + "/");
+      await tab.goto(app + "#/desk");
       await tab.waitForFunction(() => /another tab/.test(document.getElementById("node-status").textContent), null, { timeout: 20000 });
       await tab.close();
     });
@@ -309,12 +310,12 @@ try {
     const balance = () => page.evaluate(async () => (await window.proofdesk.state.node.status()).spendable.toString());
     const before = BigInt(await balance());
     await step(`challenges screen lists ${id}`, async () => {
-      await page.goto(origin + "/#/");
+      await page.goto(app + "#/");
       await page.getByRole("link", { name: "Review the sealed report" }).first().waitFor();
     });
     for (const variant of ["altered-invoice", "altered-proof"]) {
       await step(`${variant}: rejected, pay stays off, no money moves`, async () => {
-        await page.goto(`${origin}/#/c/${id}/${variant}`);
+        await page.goto(`${app}#/c/${id}/${variant}`);
         await page.getByText("Rejected. A check failed").waitFor({ timeout: 60000 });
         assert.equal(await page.locator("button.primary").count(), 0, "an altered offer has no pay button");
         assert.equal(BigInt(await balance()), before);
@@ -322,7 +323,7 @@ try {
     }
     let offerId;
     await step("genuine offer: every check passes and Pay & open is enabled", async () => {
-      await page.goto(`${origin}/#/c/${id}`);
+      await page.goto(`${app}#/c/${id}`);
       const btn = page.getByRole("button", { name: /^Pay .* & open$/ });
       await btn.waitFor({ timeout: 60000 });
       await page.waitForFunction(() => !document.querySelector("button.primary")?.disabled, null, { timeout: 180000 });
@@ -423,7 +424,7 @@ try {
   let returned = !nodeStarted;
   try {
     if (nodeStarted) {
-      await page.goto(origin + "/#/");
+      await page.goto(app + "#/desk");
       await page.waitForFunction(() => window.proofdesk?.state.node, null, { timeout: 60000 });
       const dump = await page.evaluate(async () => {
         const node = window.proofdesk.state.node;

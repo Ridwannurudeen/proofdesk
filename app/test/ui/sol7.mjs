@@ -8,13 +8,13 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
-import { payEnabled, step } from "../e2e/hosted-journey.mjs";
+import { payEnabled, setUpChannel, step } from "../e2e/hosted-journey.mjs";
 import { encodeInputBytes } from "../../web/js/kit.js";
 import { regressionTest } from "../../web/js/regression.js";
 import { findChrome } from "../../tools/lib.mjs";
 
 const root = path.resolve(import.meta.dirname, "../../..");
-const files = new Map([["/", "app/web/index.html"], ["/verify.html", "app/web/verify.html"]]);
+const files = new Map([["/", "app/web/index.html"], ["/app", "app/web/app.html"], ["/verify.html", "app/web/verify.html"]]);
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
 const server = http.createServer(async (req, res) => {
   const pathname = new URL(req.url, "http://localhost").pathname;
@@ -36,9 +36,11 @@ const server = http.createServer(async (req, res) => {
 
 let browser;
 let origin;
+let app;
 before(async () => {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
+  app = `${origin}/app`;
   browser = await chromium.launch({ executablePath: findChrome() });
 });
 after(async () => {
@@ -222,6 +224,13 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
 
 const pay = (page) => page.getByRole("button", { name: /Pay .* & open/ });
 const review = (page) => page.getByRole("heading", { name: "Review and pay" }).waitFor();
+const setup = (page) => page.getByRole("button", { name: "Set up payment channel", exact: true });
+const sentCount = (page) => page.evaluate(() => Number(localStorage.getItem("fixture.sends") ?? 0));
+// The current flow: a separate trusted setup press, then a fresh trusted Pay click once ready.
+async function buy(page) {
+  await setUpChannel(page, 4000);
+  await (await payEnabled(page, 4000)).click();
+}
 const shot = (page, name) => process.env.PROOFDESK_UI_SHOTS && page.screenshot({ path: path.join(process.env.PROOFDESK_UI_SHOTS, `${name}.png`), fullPage: true });
 
 test("18. Readiness records peer and channel transitions and first route failure and success", async (t) => {
@@ -277,10 +286,10 @@ test("18. Readiness records peer and channel transitions and first route failure
 for (const routing of ["trampoline", "unsupported"]) {
   test(`19. ${routing === "trampoline" ? "Trampoline enables Pay before full-route gossip" : "Unsupported trampoline waits for the full route"} and the browser pays once`, async (t) => {
     const { page, stats } = await fixture(t, { routing });
-    await page.goto(origin + "/#/c/chrono-1705");
+    await page.goto(app + "#/c/chrono-1705");
     await review(page);
-    await page.locator("main h1").hover();
-    await page.mouse.wheel(0, 100);
+    assert.equal(stats.handoffs, 0);
+    await setup(page).click();
     await page.waitForFunction((seller) => window.fixturePayments.some((params) =>
       params.dry_run && params.target_pubkey === seller && params.trampoline_hops), seller);
     if (routing === "unsupported") {
@@ -303,6 +312,7 @@ for (const routing of ["trampoline", "unsupported"]) {
       } else {
         assert.equal(researcher.filter(({ trampoline_hops }) => trampoline_hops).length, 1);
       }
+      assert.equal(await sentCount(page), 0, "setup and readiness sent a payment");
       await action.click();
       await page.getByRole("heading", { name: "Report opened" }).waitFor();
     }, page, true);
@@ -336,32 +346,29 @@ for (const routing of ["trampoline", "unsupported"]) {
 
 test("19. Hosted Pay wait prints preparation timing when its budget expires", async (t) => {
   const { page } = await fixture(t, { holdReadiness: true });
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
-  await page.locator("main h1").hover();
-  await page.mouse.wheel(0, 100);
+  await setup(page).click();
   await page.waitForFunction(() => window.__pdTimings.fundedNodeStarted != null);
   const table = t.mock.method(console, "table", () => {});
   await assert.rejects(step("Fixture purchase", () => payEnabled(page, 100), page, true),
-    /Timeout 100ms exceeded.*Getting your payment channel ready/s);
+    /Timeout 100ms exceeded.*Setting up your payment channel/s);
   assert.equal(table.mock.callCount(), 1);
   const [rows] = table.mock.calls[0].arguments;
   assert.ok(rows.some(({ stage }) => stage === "fundedNodeStarted"));
   assert.ok(rows.every((row) => row["ms from Pay"] === ""));
 });
 
-test("18. Reading prepares a channel and an early Pay waits for readiness before sending once", async (t) => {
+test("18. A Pay click before the channel is ready sends nothing; a fresh click after readiness sends once", async (t) => {
   const { page, stats } = await fixture(t, { holdReadiness: true });
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
-  assert.equal(stats.handoffs, 0, "preparation must follow the offer paint");
-  await page.locator("main h1").hover();
-  await page.mouse.wheel(0, 100);
+  await setup(page).click();
   await page.waitForFunction(() => window.proofdesk.state.funding !== null);
-  await page.locator(".payment-progress").filter({ hasText: "Getting your payment channel ready" }).waitFor();
+  await page.locator(".payment-progress").filter({ hasText: "Setting up your payment channel. No payment will be sent." }).waitFor();
   await page.waitForFunction(() => window.__pdTimings.fundedNodeStarted != null);
   assert.equal(stats.handoffs, 1);
-  assert.equal(await pay(page).getAttribute("aria-disabled"), "true");
+  assert.equal(await pay(page).isDisabled(), true, "Pay is natively disabled until the channel is ready");
   if (process.env.PROOFDESK_UI_SHOTS) {
     for (const width of [1280, 375]) {
       await page.setViewportSize({ width, height: 900 });
@@ -370,74 +377,79 @@ test("18. Reading prepares a channel and an early Pay waits for readiness before
     }
   }
   await pay(page).click({ force: true });
-  await page.locator(".payment-progress").filter({ hasText: /queued|as soon as|when.*ready/i }).waitFor();
-  assert.equal(await page.evaluate(() => Number(localStorage.getItem("fixture.sends") ?? 0)), 0);
-  assert.deepEqual(await page.evaluate(() => window.proofdesk.purchases.all(localStorage)), []);
+  assert.equal(await page.evaluate(() => window.__pdTimings.payPressed), undefined, "an early click was accepted");
   await page.evaluate(() => localStorage.setItem("fixture.channel-ready", "1"));
+  const action = await payEnabled(page, 4000);
+  await page.waitForTimeout(500);
+  assert.equal(await sentCount(page), 0, "the early click was queued and sent after readiness");
+  assert.deepEqual(await page.evaluate(() => window.proofdesk.purchases.all(localStorage)), []);
+  await action.click();
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
   assert.equal(stats.handoffs, 1);
-  assert.equal(await page.evaluate(() => Number(localStorage.getItem("fixture.sends"))), 1);
+  assert.equal(await sentCount(page), 1);
   const timing = await page.evaluate(() => window.__pdTimings);
-  assert.ok(timing.channelClaimed < timing.payPressed, JSON.stringify(timing));
-  assert.ok(timing.payPressed < timing.channelReady, JSON.stringify(timing));
-  assert.ok(timing.channelReady < timing.sendingPayment, JSON.stringify(timing));
+  assert.ok(timing.channelClaimed < timing.channelReady, JSON.stringify(timing));
+  assert.ok(timing.channelReady < timing.payPressed, JSON.stringify(timing));
+  assert.ok(timing.payPressed < timing.sendingPayment, JSON.stringify(timing));
 });
 
-test("18. Following an offer link starts preparation after two seconds of reading", async (t) => {
+test("18. Following an offer link and reading claims nothing until setup is pressed", async (t) => {
   const { page, stats } = await fixture(t);
-  await page.goto(origin);
-  await page.locator("main a.button").first().click();
+  await page.goto(app);
+  await page.locator("main .featured a.primary").click();
   await review(page);
-  assert.equal(stats.handoffs, 0);
+  await page.locator("main h1").hover();
+  await page.mouse.wheel(0, 100);
+  await page.waitForTimeout(2100);
+  assert.equal(stats.handoffs, 0, "reading an offer claimed a channel");
+  assert.equal(await pay(page).isDisabled(), true);
+  await page.locator(".payment-progress").filter({ hasText: "Set up your payment channel first. Setup does not pay for this report." }).waitFor();
+  await setup(page).click();
   await page.waitForFunction(() => window.proofdesk.state.usable);
-  const timing = await page.evaluate(() => window.__pdTimings);
-  assert.ok(timing.channelClaimed - timing.offerChecksDone >= 1800, JSON.stringify(timing));
-  assert.equal(await pay(page).getAttribute("aria-disabled"), null);
-  await page.locator(".payment-progress").filter({ hasText: "One payment, routed through the Proofdesk hub" }).waitFor();
+  assert.equal(await (await payEnabled(page, 4000)).isEnabled(), true);
+  await page.locator(".payment-progress").filter({ hasText: "Your channel is ready. Pay sends one payment." }).waitFor();
   assert.equal(stats.handoffs, 1);
-  assert.equal(await page.evaluate(() => Number(localStorage.getItem("fixture.sends") ?? 0)), 0);
+  assert.equal(await sentCount(page), 0);
 });
 
 test("18. A prepared channel survives reload and a second tab cannot claim another", async (t) => {
   const { context, page, stats } = await fixture(t, { holdReadiness: true });
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
-  await page.locator("main h1").hover();
-  await page.mouse.wheel(0, 100);
+  await setup(page).click();
   await page.waitForFunction(() => window.__pdTimings.fundedNodeStarted != null);
   assert.equal(stats.handoffs, 1);
   const tab = await context.newPage();
-  await tab.goto(origin + "/#/c/chrono-1705");
+  await tab.goto(app + "#/c/chrono-1705");
   await tab.getByText(/already open in another tab/).waitFor();
   await tab.mouse.wheel(0, 100);
+  assert.equal(await setup(tab).isVisible(), false, "a second tab offered its own channel setup");
   assert.equal(stats.handoffs, 1);
   await tab.close();
   await page.reload();
   await review(page);
-  await page.locator("main h1").hover();
-  await page.mouse.wheel(0, 100);
+  assert.equal(await setup(page).isVisible(), false, "the prepared channel was not kept across reload");
   await page.evaluate(() => localStorage.setItem("fixture.channel-ready", "1"));
   await page.waitForFunction(() => window.proofdesk.state.usable);
   assert.equal(stats.handoffs, 1);
-  assert.equal(await page.evaluate(() => Number(localStorage.getItem("fixture.sends") ?? 0)), 0);
-  await pay(page).click({ force: true });
+  assert.equal(await sentCount(page), 0);
+  await (await payEnabled(page, 4000)).click();
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
   assert.equal(stats.handoffs, 1);
+  assert.equal(await sentCount(page), 1);
 });
 
 test("18. Reload recovers the same claim after its first response is lost", async (t) => {
   const { page, stats } = await fixture(t, { loseFirstHandoff: true });
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
-  await page.locator("main h1").hover();
-  await page.mouse.wheel(0, 100);
+  await setup(page).click();
   await page.locator(".payment-progress").filter({ hasText: /could not|couldn't/i }).waitFor();
   assert.equal(stats.handoffs, 1);
   assert.ok(stats.handoffRequests[0].claim_id, "claim identity must be persisted before requesting a channel");
   await page.reload();
   await review(page);
-  await page.locator("main h1").hover();
-  await page.mouse.wheel(0, 100);
+  await setup(page).click();
   await page.waitForFunction(() => window.proofdesk.state.usable);
   assert.equal(stats.handoffRequests.length, 2);
   assert.equal(stats.handoffRequests[1].claim_id, stats.handoffRequests[0].claim_id);
@@ -456,46 +468,43 @@ test("18. Reload during import recovers its claim before starting a funded node"
       localStorage.setItem(KEYS_ITEM, dump.keys);
     }
   ` }));
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
-  await page.locator("main h1").hover();
-  await page.mouse.wheel(0, 100);
+  await setup(page).click();
   await page.waitForFunction(() => window.__pdTimings.channelClaimed != null);
   assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.keys")), null);
   assert.equal(await page.evaluate(() => window.__pdTimings.fundedNodeStarted), undefined);
   await page.reload();
   await review(page);
   await page.evaluate(() => localStorage.setItem("fixture.import-ready", "1"));
-  await page.locator("main h1").hover();
-  await page.mouse.wheel(0, 100);
+  await setup(page).click();
   await page.waitForFunction(() => window.proofdesk.state.usable);
   assert.equal(stats.handoffRequests.length, 2);
   assert.equal(stats.handoffRequests[1].claim_id, stats.handoffRequests[0].claim_id);
   assert.equal(stats.handoffs, 1);
 });
 
-test("18. Leaving a queued purchase preserves its channel and sends no payment", async (t) => {
+test("18. Leaving during channel setup keeps the channel and sends no payment", async (t) => {
   const { page, stats } = await fixture(t, { holdReadiness: true });
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
-  await page.locator("main h1").hover();
-  await page.mouse.wheel(0, 100);
+  await setup(page).click();
   await page.waitForFunction(() => window.__pdTimings.fundedNodeStarted != null);
   await pay(page).click({ force: true });
-  await page.locator(".payment-progress").filter({ hasText: /queued|as soon as|when.*ready/i }).waitFor();
-  await page.locator(".crumbs").getByRole("link", { name: "Challenges", exact: true }).click();
+  await page.locator(".payment-progress").filter({ hasText: "Setting up your payment channel. No payment will be sent." }).waitFor();
+  await page.locator(".crumbs").getByRole("link", { name: "Work desk", exact: true }).click();
   await page.locator("main a.button").first().waitFor();
   await page.evaluate(() => localStorage.setItem("fixture.channel-ready", "1"));
   await page.waitForFunction(() => window.proofdesk.state.usable);
   assert.equal(stats.handoffs, 1);
-  assert.equal(await page.evaluate(() => Number(localStorage.getItem("fixture.sends") ?? 0)), 0);
+  assert.equal(await sentCount(page), 0);
   assert.deepEqual(await page.evaluate(() => window.proofdesk.purchases.all(localStorage)), []);
 });
 
 test("18. Home, unavailable offers, altered offers and external purchases do not claim", async (t) => {
   const { page, stats } = await fixture(t);
   for (const hash of ["/", "/c/chrono-1705/altered-proof", "/desk"]) {
-    await page.goto(origin + "/#" + hash);
+    await page.goto(app + "#" + hash);
     await page.locator("main h1").waitFor();
     await page.locator("main h1").hover();
     await page.mouse.wheel(0, 100);
@@ -503,7 +512,7 @@ test("18. Home, unavailable offers, altered offers and external purchases do not
     assert.equal(stats.handoffs, 0, hash);
   }
   await page.route("**/api/offers/next?**", (route) => route.fulfill({ status: 404, json: { error: "no offer available" } }));
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await page.getByRole("heading", { name: "No offer to buy yet" }).waitFor();
   await page.locator("main h1").hover();
   await page.mouse.wheel(0, 100);
@@ -518,7 +527,7 @@ test("18. Home, unavailable offers, altered offers and external purchases do not
   await page.evaluate(() => localStorage.setItem("proofdesk.purchase.external", JSON.stringify({
     offer_id: "external", challenge_id: "molecule-117", route: "own-node", state: "failed", created_at: new Date().toISOString(),
   })));
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await page.reload();
   await review(page);
   await page.locator("main h1").hover();
@@ -529,15 +538,33 @@ test("18. Home, unavailable offers, altered offers and external purchases do not
 
 test("Phone controls have 44px targets, a keyboard menu and a visible fee", async (t) => {
   const { page, stats } = await fixture(t);
-  await page.goto(origin);
-  const first = page.locator("main a.primary");
+  await page.goto(app);
+  // The practice case leads the work desk; a named control on the first screen reaches the testnet offer.
+  const practice = page.getByRole("button", { name: "Check sample evidence", exact: true });
+  const jump = page.getByRole("button", { name: "Go to the testnet catalogue", exact: true });
+  const first = page.locator("main .featured a.primary");
   await first.waitFor();
   for (const width of [320, 375]) {
     await page.setViewportSize({ width, height: 667 });
-    const box = await first.boundingBox();
-    assert.ok(box.height >= 44 && box.y + box.height <= 667, JSON.stringify(box));
+    await page.evaluate(() => scrollTo(0, 0));
+    // At 320px the header needs a row for the control, so on this short screen the practice action
+    // sits at the fold; payment-consent holds it in the first 320x812 viewport.
+    for (const control of width === 320 ? [jump] : [jump, practice]) {
+      const box = await control.boundingBox();
+      assert.ok(box.height >= 44 && box.y >= 0 && box.y + box.height <= 667, JSON.stringify(box));
+    }
+    const lead = await page.getByRole("heading", { level: 1, name: "Release summary counter" }).boundingBox();
+    assert.ok(lead.y >= 0 && lead.y + lead.height <= 667, JSON.stringify(lead));
+    assert.ok((await practice.boundingBox()).y < (await first.boundingBox()).y, "the practice case must lead the testnet offer");
+    await jump.click();
+    await page.waitForFunction(() => {
+      const box = document.querySelector("main .featured a.primary").getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= innerHeight;
+    });
+    assert.ok((await first.boundingBox()).height >= 44);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
   }
+  await page.evaluate(() => scrollTo(0, 0));
   await page.getByText(/Routing fee cap.*0\.005 test CKB/).first().waitFor();
   const menu = page.getByRole("button", { name: "Menu" });
   await menu.press("Enter");
@@ -552,6 +579,33 @@ test("Phone controls have 44px targets, a keyboard menu and a visible fee", asyn
   assert.equal(stats.handoffs, 0);
 });
 
+test("The catalogue control works from the keyboard, focuses the catalogue heading and leaves the route alone", async (t) => {
+  const { page, stats } = await fixture(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.goto(app);
+  const first = page.locator("main .featured a.primary");
+  await first.waitFor();
+  const jump = page.getByRole("button", { name: "Go to the testnet catalogue", exact: true });
+  const before = await page.evaluate(() => ({ hash: location.hash, view: window.proofdesk.state.view }));
+  for (const key of ["Enter", " "]) {
+    await page.evaluate(() => scrollTo(0, 0));
+    await jump.focus();
+    await page.keyboard.press(key);
+    // Reduced motion jumps at once, so the offer is in view without waiting for an animation.
+    const after = await page.evaluate(() => {
+      const box = document.querySelector("main .featured a.primary").getBoundingClientRect();
+      return { focused: document.activeElement.id, tabIndex: document.activeElement.tabIndex, inView: box.top >= 0 && box.bottom <= innerHeight,
+        hash: location.hash, view: window.proofdesk.state.view };
+    });
+    assert.deepEqual(after, { focused: "market-title", tabIndex: -1, inView: true, ...before }, `after ${JSON.stringify(key)}`);
+  }
+  assert.equal(await page.getByRole("heading", { name: "Testnet catalogue" }).evaluate((heading) => heading === document.activeElement), true);
+  await page.keyboard.press("Tab");
+  assert.ok(await first.evaluate((link) => link === document.activeElement), "Tab after the jump must continue into the catalogue");
+  assert.equal(stats.handoffs, 0);
+});
+
 test("Delayed route shows progress, times out and ignores late responses", async (t) => {
   const { page } = await fixture(t);
   await page.clock.install();
@@ -561,7 +615,7 @@ test("Delayed route shows progress, times out and ignores late responses", async
     await held;
     await route.fulfill({ json: [] });
   });
-  await page.goto(origin + "/#/maintainer");
+  await page.goto(app + "#/maintainer");
   await page.locator("main [role=status]").first().waitFor();
   await page.clock.fastForward(61000);
   await page.getByRole("button", { name: "Retry" }).waitFor();
@@ -575,7 +629,7 @@ test("Delayed route shows progress, times out and ignores late responses", async
 test("A verifier load failure keeps Pay off and Retry preserves the browser record", async (t) => {
   const { page, stats } = await fixture(t);
   await page.route("**/fixture-wasm.js", (route) => route.abort(), { times: 1 });
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
   assert.ok(await pay(page).isDisabled());
   const record = JSON.stringify({ offer_id: "earlier", challenge_id: "molecule-117", state: "failed" });
@@ -590,7 +644,7 @@ test("A verifier load failure keeps Pay off and Retry preserves the browser reco
 test("1. The first action leads to a sealed offer with its price and a fallback", async (t) => {
   for (const [available, dest] of [[challengeIds, "#/c/chrono-1705"], [["molecule-117"], "#/c/molecule-117"], [[], "#/recorded"]]) {
     const { page } = await fixture(t, { available });
-    await page.goto(origin);
+    await page.goto(app);
     const first = page.locator("main a.button").first();
     await first.waitFor();
     assert.equal(await first.getAttribute("href"), dest);
@@ -604,14 +658,14 @@ test("1. The first action leads to a sealed offer with its price and a fallback"
 
 test("2. Browsing allocates nothing and purchase claims only once, including reload", async (t) => {
   const { page, stats } = await fixture(t);
-  await page.goto(origin);
+  await page.goto(app);
   await page.locator("main a.button").first().waitFor();
-  await page.goto(origin + "/#/desk");
+  await page.goto(app + "#/desk");
   await page.getByRole("heading", { name: "Researcher's desk" }).waitFor();
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
   assert.equal(stats.handoffs, 0);
-  await pay(page).click({ force: true });
+  await buy(page);
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
   await page.reload();
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
@@ -620,12 +674,14 @@ test("2. Browsing allocates nothing and purchase claims only once, including rel
 
 test("2. An empty pool is explicit and the external-node option stays available", async (t) => {
   const { page, stats } = await fixture(t, { empty: true });
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
   assert.equal(stats.handoffs, 0);
-  await pay(page).click({ force: true });
+  await setup(page).click();
   await page.locator(".pay").getByText(/No pre-opened.*free/).waitFor();
   assert.equal(stats.handoffs, 1);
+  assert.equal(await pay(page).isDisabled(), true);
+  assert.equal(await sentCount(page), 0);
   await page.getByText("Pay from your own node", { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.proofdesk.purchases.all(localStorage)), []);
 });
@@ -633,7 +689,7 @@ test("2. An empty pool is explicit and the external-node option stays available"
 test("3. Both altered copies preserve the same offer and original digest with 1, 3 or 6 offers", async (t) => {
   for (const count of [1, 3, 6]) {
     const { page, stats } = await fixture(t, { count });
-    await page.goto(origin + "/#/c/chrono-1705");
+    await page.goto(app + "#/c/chrono-1705");
     await review(page);
     const original = await page.locator(".doc-head").textContent();
     await page.getByRole("button", { name: "Open the evidence" }).click();
@@ -662,9 +718,9 @@ test("3. Both altered copies preserve the same offer and original digest with 1,
 
 test("4. Success with an invalid opening value stays paid, with no second purchase", async (t) => {
   const { page } = await fixture(t, { badOpening: true });
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
-  await pay(page).click({ force: true });
+  await buy(page);
   await page.getByText(/Your node reported a successful payment/).first().waitFor();
   await page.reload();
   await page.getByText(/Your node reported a successful payment/).first().waitFor();
@@ -675,9 +731,9 @@ test("4. Success with an invalid opening value stays paid, with no second purcha
 
 test("4. A successful send stays paid when status is unavailable and can recover the opening value", async (t) => {
   const { page, stats } = await fixture(t, { immediate: true });
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
-  await pay(page).click({ force: true });
+  await buy(page);
   await page.getByText(/Your node reported a successful payment/).first().waitFor();
   await page.reload();
   await page.getByText(/Your node reported a successful payment/).first().waitFor();
@@ -689,7 +745,7 @@ test("4. A successful send stays paid when status is unavailable and can recover
 
 test("5. A 375px screen keeps the repair ahead of raw bytes and the error badge meets AA contrast", async (t) => {
   const { page } = await fixture(t);
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
   const reading = await page.evaluate(() => ({
     width: document.documentElement.scrollWidth,
@@ -697,14 +753,15 @@ test("5. A 375px screen keeps the repair ahead of raw bytes and the error badge 
       .slice(0, 10).map((e) => `${e.tagName}.${e.className}`),
   }));
   assert.equal(reading.width, 375, reading.overflowing.join(", "));
-  await pay(page).click({ force: true });
+  await buy(page);
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
   const contrast = await page.locator(".badge-repro").evaluate((badge) => {
     const luminance = (rgb) => rgb.match(/\d+/g).map((value) => Number(value) / 255)
       .map((value) => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
       .reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
     const { color, backgroundColor } = getComputedStyle(badge);
-    return (luminance(backgroundColor) + 0.05) / (luminance(color) + 0.05);
+    const [lighter, darker] = [luminance(backgroundColor), luminance(color)].sort((a, b) => b - a);
+    return (lighter + 0.05) / (darker + 0.05);
   });
   assert.ok(contrast >= 4.5, `badge contrast is ${contrast.toFixed(2)}:1`);
   const fix = page.getByRole("button", { name: "Replay on the fixed revision" });
@@ -720,9 +777,9 @@ test("5. A 375px screen keeps the repair ahead of raw bytes and the error badge 
 
 test("6. Two distinct payments show reuse of one observed channel and actual fees", async (t) => {
   const { page, stats } = await fixture(t);
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
-  await pay(page).click({ force: true });
+  await buy(page);
   let receipt = page.getByRole("region", { name: "Fiber receipt" });
   await receipt.waitFor();
   const firstHash = await receipt.getByText("Payment hash", { exact: true }).locator("+ dd").textContent();
@@ -734,7 +791,7 @@ test("6. Two distinct payments show reuse of one observed channel and actual fee
   await page.keyboard.press("Escape");
   await page.getByRole("link", { name: "Review another challenge" }).click();
   await review(page);
-  await pay(page).click({ force: true });
+  await buy(page);
   receipt = page.getByRole("region", { name: "Fiber receipt" });
   await receipt.getByText(/2 payments.*same buyer channel/i).waitFor();
   assert.notEqual(await receipt.getByText("Payment hash", { exact: true }).locator("+ dd").textContent(), firstHash);
@@ -747,9 +804,9 @@ test("6. Two distinct payments show reuse of one observed channel and actual fee
 
 test("6. The report opens before a delayed buyer channel balance is verified", async (t) => {
   const { page, stats } = await fixture(t, { balanceDelay: 3 });
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
-  await pay(page).click({ force: true });
+  await buy(page);
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
   const buyerChannel = page.getByRole("region", { name: "Fiber receipt" }).getByText("Buyer channel", { exact: true }).locator("+ dd");
   assert.equal(await buyerChannel.textContent(), "Checking…");
@@ -764,9 +821,9 @@ test("6. The report opens before a delayed buyer channel balance is verified", a
 
 test("6. A stale buyer channel balance times out and the Fiber receipt checks again on reload", async (t) => {
   const { page, stats } = await fixture(t, { balanceDelay: Infinity });
-  await page.goto(origin + "/#/c/chrono-1705");
+  await page.goto(app + "#/c/chrono-1705");
   await review(page);
-  await pay(page).click({ force: true });
+  await buy(page);
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
   const buyerChannel = page.getByRole("region", { name: "Fiber receipt" }).getByText("Buyer channel", { exact: true }).locator("+ dd");
   assert.equal(await buyerChannel.textContent(), "Checking…");
@@ -785,11 +842,14 @@ test("6. A stale buyer channel balance times out and the Fiber receipt checks ag
 });
 
 test("6. Payment polling starts immediately, follows real progress and stops at success or failure", async (t) => {
-  for (const [width, failed] of [[375, false], [1280, true]]) {
+  for (const [width, failed] of [[320, false], [375, false], [375, true], [1280, true]]) {
     const { page } = await fixture(t, { pendingPolls: 2, failed });
     await page.setViewportSize({ width, height: 900 });
-    await page.goto(origin + "/#/c/chrono-1705");
+    await page.goto(app + "#/c/chrono-1705");
     await review(page);
+    await setUpChannel(page, 4000);
+    const action = await payEnabled(page, 4000);
+    // Measured once the channel is ready, so only the payment stages are compared.
     await page.evaluate(() => {
       const line = document.querySelector(".payment-progress");
       window.fixtureProgress = [];
@@ -799,7 +859,7 @@ test("6. Payment polling starts immediately, follows real progress and stops at 
         text: line.textContent, height: document.querySelector(".pay")?.offsetHeight,
       })).observe(line, { childList: true });
     });
-    await pay(page).click({ force: true });
+    await action.click();
     if (process.env.PROOFDESK_UI_SHOTS) {
       await page.locator(".payment-progress").filter({ hasText: "Waiting for the payment to settle" }).waitFor();
       await shot(page, `sol17-payment-progress-${width}`);
@@ -819,10 +879,13 @@ test("6. Payment polling starts immediately, follows real progress and stops at 
     assert.equal(polls.length, 3);
     assert.ok(polls[0] - timing.paymentSent < 150, JSON.stringify({ polls, timing }));
     for (const [i, time] of polls.slice(1).entries()) assert.ok(time - polls[i] >= 225 && time - polls[i] < 650);
-    for (const words of ["Sending payment through your channel", "Waiting for the payment to settle"]) {
+    // The payment box keeps the ready state's height through every stage of the payment.
+    const stages = ["Checking the offer again", "Sending payment through your channel", "Waiting for the payment to settle"];
+    if (!failed) stages.push("Payment settled");
+    for (const words of stages) {
       const stage = progress.find(({ text }) => text.includes(words));
       assert.ok(stage, JSON.stringify(progress));
-      assert.equal(stage.height, height);
+      assert.equal(stage.height, height, `${words} at ${width}px`);
     }
     if (failed) {
       assert.equal(timing.paymentSuccess, undefined);
@@ -845,9 +908,9 @@ test("6. The report and fixed replay work while the server's settlement response
     await route.fallback();
   });
   try {
-    await page.goto(origin + "/#/c/chrono-1705");
+    await page.goto(app + "#/c/chrono-1705");
     await review(page);
-    await pay(page).click({ force: true });
+    await buy(page);
     await page.getByRole("heading", { name: "Report opened" }).waitFor();
     await page.getByRole("button", { name: "Replay on the fixed revision" }).click();
     await page.getByText("Rule holds", { exact: true }).waitFor();
@@ -1049,9 +1112,9 @@ async function openReportFixture(t, program) {
     return json({ error: "unconfigured fixture" }, 404);
   });
 
-  await page.goto(`${origin}/#/c/${program}`);
+  await page.goto(`${app}#/c/${program}`);
   await review(page);
-  await pay(page).click({ force: true });
+  await buy(page);
   await page.getByRole("heading", { name: "Report opened" }).waitFor();
 
   return { context, page, pageErrors, challengeBytes, signature, badInputText, offerId };
@@ -1061,7 +1124,7 @@ test("7. Replay kit appears after a report opens and passes real unzip and node 
   for (const program of challengeIds) {
     const { context, page, pageErrors, challengeBytes, signature, offerId } = await openReportFixture(t, program);
 
-    await page.getByText("Replay kit: runs offline with Node; uses Proofdesk's copy of the rule, not the upstream project's own test.").waitFor();
+    await page.getByText("The offline replay kit contains the plaintext report. It runs in Node and uses Proofdesk's copy of the rule, not the upstream project's own test.").waitFor();
     const kitButton = page.getByRole("button", { name: "Download offline replay kit" });
     assert.equal(await kitButton.isVisible(), true);
     const [dl] = await Promise.all([page.waitForEvent("download"), kitButton.click()]);

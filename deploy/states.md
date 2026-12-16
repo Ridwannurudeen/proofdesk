@@ -50,7 +50,7 @@ HOSTED_URL="https://$SITE_HOST" EXPECT_STATE=A node test/e2e/states-journey.mjs
    Check for three active units. Start the GPU worker and forward as in
    [README.md](README.md#gpu-worker-settings). Run the probe and expect
    **A: All online**.
-2. Open `/#/maintainer` and publish a signed visitor challenge. Use its desk
+2. Open `/app#/maintainer` and publish a signed visitor challenge. Use its desk
    link, try the known example and submit it. Expect **Prover online** and
    the job to move from queued to proving to ready. Follow the offer link.
 3. On **Review and pay**, wait for the signed challenge, proof binding and
@@ -96,7 +96,7 @@ HOSTED_URL="https://$SITE_HOST" EXPECT_STATE=C node test/e2e/states-journey.mjs
    Expect **C: Receiving node unavailable** with the recording URL.
 2. From a fresh browser, check the catalogue for **The payment desk is
    paused** and **See a recorded purchase**.
-3. Use that link to open `/#/recorded`. Expect
+3. Use that link to open `/app#/recorded`. Expect
    **The payment, as recorded**, its timestamp and no Pay button.
    Check the proof and replay results where the browser can run them.
    If a check prevents a new replay, the page labels the earlier replay
@@ -117,7 +117,7 @@ Use a new output directory for each build. The last two arguments are optional.
 Omit both for local verifier testing before the final film is available.
 
 ```sh
-node deploy/build-fallback.mjs out-fallback "https://$SITE_HOST" "$APPROVED_MP4" "$APPROVED_REPO_URL"
+node deploy/build-fallback.mjs out-fallback "https://$SITE_HOST/app" "$APPROVED_MP4" "$APPROVED_REPO_URL"
 node --test deploy/fallback.test.mjs
 ```
 

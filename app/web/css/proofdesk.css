@@ -144,7 +144,7 @@ ul.summary { display: flex; gap: 0.5rem 1.5rem; flex-wrap: wrap; }
 .payment-terms dl > div:last-child dd { color: #1d4187; font-weight: 750; }
 .payment-terms p { margin: .3rem 0 0; }
 .review-panel .pay { border-top: 0; padding-top: .2rem; }
-.review-panel .payment-progress { min-height: 2lh; margin: .6rem 0 0; }
+.review-panel .payment-progress { margin: .6rem 0 0; }
 .pay .payment-buttons { gap: .45rem; }
 @media (max-width: 52rem) {
   .review-grid { grid-template-columns: minmax(0, 1fr); }

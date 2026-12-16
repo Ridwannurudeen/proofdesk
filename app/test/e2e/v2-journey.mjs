@@ -32,6 +32,7 @@ const cfg = loadConfig({ ...process.env, PROOFDESK_WORKER_TOKEN: token, PROOFDES
 const { server } = await createApp(cfg);
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${server.address().port}`;
+const app = `${origin}/app`;
 const pool = new Pool(cfg.poolDir);
 const log = path.join(cfg.poolDir, `v2-worker-${Date.now()}.log`);
 const workerOut = fs.openSync(log, "a");
@@ -67,9 +68,10 @@ const poolBefore = pool.count();
 try {
   await step("the page starts without consuming a pooled channel", async () => {
     assert.ok(poolBefore > 0, "the pool is empty");
-    await page.goto(origin + "/#/");
+    await page.goto(app + "#/desk"); // the catalogue alone does not start the node
     await page.waitForFunction(() => window.proofdesk?.state.node, null, { timeout: 60000 });
     assert.equal(pool.count(), poolBefore);
+    await page.goto(app + "#/");
   });
 
   await step("maintainer: make a key, write and sign a 1 CKB challenge, publish", async () => {
@@ -150,7 +152,7 @@ try {
 } finally {
   try {
     if (await page.evaluate(() => localStorage.getItem("proofdesk.keys") != null).catch(() => false)) {
-      await page.goto(origin + "/#/");
+      await page.goto(app + "#/desk");
       await page.waitForFunction(() => window.proofdesk?.state.node, null, { timeout: 60000 });
       const dump = await page.evaluate(async () => {
         const node = window.proofdesk.state.node;

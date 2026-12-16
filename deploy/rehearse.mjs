@@ -47,7 +47,7 @@ export async function rehearse(base, get) {
   assert(config.recordedRun === recorded && (recorded || recording === null), "/api/recorded-run: response disagrees with config or is malformed");
   if (!config.researcherOnline) {
     assert(recorded, "receiving node unavailable and the recorded fallback is missing");
-    return { state: "C", config, prover, detail: `Receiving node unavailable. Open ${new URL("/#/recorded", base).href}.` };
+    return { state: "C", config, prover, detail: `Receiving node unavailable. Open ${new URL("/app#/recorded", base).href}.` };
   }
   assert(stock > 0, "no unpaid stock offers listed");
   assert(config.poolAvailable > 0, "no funded browser channels available");

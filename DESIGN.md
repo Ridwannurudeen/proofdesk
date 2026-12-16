@@ -14,6 +14,7 @@ The work desk is at /app. Preserve old #/ bookmarks from the former root; ordina
 
 - Use one object with the rule, scope, evidence rows and a review rail. Start from the release task, not a dashboard of unrelated metrics.
 - On mobile the reading order is issue, action, result table. Keep the primary action in the first viewport even at 320 CSS pixels. Announce real in-browser results without moving keyboard focus.
+- The practice case leads the work desk. "Go to the testnet catalogue" in its header is a button, not a #id link, because the hash is the router: it scrolls to the catalogue heading and focuses it, and jumps without animation under reduced motion.
 - Offer review presents rule and checks before the committed amount. Show the bounty, routing-fee cap and maximum together. Setup and Pay are separate native buttons. Missing required checks and a stale or unready channel are not payable.
 - Keep distinctions visible: offline sample signature, simulated issue, testnet offer, paid record. One cannot stand in for another. Do not invent funded amounts, adoption or successful payments. Test previews identify simulated data.
 

@@ -109,6 +109,8 @@ button.link:hover { color: var(--accent-strong); }
 .desk-area { display: flex; gap: .5rem; align-items: center; font-size: .82rem; font-weight: 600; }
 .desk-area > span, .desk-area code { color: var(--ink-2); font-weight: 400; }
 .desk-mode { font-size: .77rem; color: var(--ink-2); }
+.desk-jump { font-size: .82rem; color: var(--ink); }
+#market-title { scroll-margin-top: 1rem; }
 .desk-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(15rem, 19.25rem);

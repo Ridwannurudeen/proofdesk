@@ -11,7 +11,7 @@ const deskLink = new RegExp("^#/desk/" + stock + "$");
 const stockLink = new RegExp("^#/c/" + stock + "$");
 const catalogueOffer = /^Review the sealed report · \d+(?:\.\d+)? test CKB$/;
 const allowedAppPath = new RegExp(
-  "^/(?:$|index\\.html$|favicon\\.ico$|(?:js|css|wasm|vendor|vendor-bundle)/|api/(?:config|demo-maintainer-key|prover|recorded-run|programs|challenges(?:/" + stock + "(?:/file|/signature)?)?)$)",
+  "^/(?:$|index\\.html$|app$|favicon\\.ico$|(?:js|css|wasm|vendor|vendor-bundle)/|api/(?:config|demo-maintainer-key|prover|recorded-run|programs|challenges(?:/" + stock + "(?:/file|/signature)?)?)$)",
 );
 const paymentControl = /^(?:Pay\b|Review the sealed report\b)/i;
 const videoType = /^(?:video\/[\w.+-]+|application\/(?:vnd\.apple\.mpegurl|x-mpegurl))$/i;
@@ -159,7 +159,7 @@ async function main() {
     const page = await newPage();
     const main = page.getByRole("main");
     try {
-      await open(page, new URL("/#/", base).href);
+      await open(page, new URL("/app#/", base).href);
       if (result.state === "C") {
         await step("Catalogue explains the payment pause and links to the recording", async () => {
           await main.getByText(/^The payment desk is paused\b/i).waitFor();
@@ -171,7 +171,8 @@ async function main() {
         });
         await step("Recorded payment is labelled and has no Pay button", async () => {
           await main.getByRole("heading", { name: "The payment, as recorded", exact: true }).waitFor();
-          assert.equal(new URL(page.url()).hash, "#/recorded");
+          assert.equal(page.url(), new URL("/app#/recorded", base).href);
+          assert(result.detail.includes(page.url()), "the state C detail does not link to the recording");
           await main.getByRole("note").filter({ hasText: /RECORDED RUN, NOT LIVE.*No payment happens now/ }).waitFor();
           await main.getByText(/^Recorded \d{4}-\d\d-\d\dT/).waitFor();
           await main.getByRole("heading", { name: /^Replay, (?:now|as recorded)/ }).waitFor();

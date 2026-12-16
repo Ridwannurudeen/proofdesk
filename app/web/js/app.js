@@ -476,6 +476,13 @@ function releaseQaDesk() {
     const after = el("td", { class: "result-value" }, "Not run");
     return { before, after, row: el("tr", {}, el("th", { scope: "row" }, expected), before, after) };
   });
+  // The practice case leads, so the testnet offers are one named press away. A button, not a
+  // #id link, because the hash is the router.
+  const jump = el("button", { type: "button", class: "link desk-jump", onclick: () => {
+    const heading = document.getElementById("market-title");
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  } }, "Go to the testnet catalogue");
   const action = el("button", { type: "button", class: "primary desk-action", "aria-describedby": "qa-check-status", onclick: run }, "Check sample evidence");
   async function run(event) {
     if (!trustedPress(event, action)) return;
@@ -525,6 +532,7 @@ function releaseQaDesk() {
     el("header", { class: "desk-header" },
       el("span", { class: "desk-area" }, "Work desk", el("span", { "aria-hidden": "true" }, "/"), el("code", {}, "QA-014")),
       el("span", { class: "desk-mode" }, "Practice case · simulated issue"),
+      jump,
     ),
     el("div", { class: "desk-grid" },
       el("section", { class: "desk-brief", "aria-label": "Release QA issue" },
@@ -610,7 +618,7 @@ async function challengesScreen(token, list) {
     releaseQaDesk(),
     el("section", { class: "market-panel", "aria-labelledby": "market-title" },
       el("div", { class: "section-heading" },
-        el("h2", { id: "market-title" }, "Testnet catalogue"),
+        el("h2", { id: "market-title", tabindex: "-1" }, "Testnet catalogue"),
         el("span", { class: "lane-tag testnet-tag" }, "Fiber testnet"),
       ),
       el("p", { class: "market-intro" }, "Published offers use the Fiber testnet. The practice case above does not."),
@@ -808,7 +816,7 @@ function payControls(ctx, rec, token) {
   else if (ctx.paymentStage === "success") reason = "Payment settled. Checking the revealed key.";
   else if (rec?.state === "sent") reason = rec.slow ? "Still waiting for settlement. This browser resumes checking without resending while it retains the purchase record." : "Payment sent. Waiting for the payment to settle.";
   else if (rec?.state === "intent") reason = ctx.paying && !rec.send_error && ctx.paymentStage !== "checking" ? "Sending payment through your channel." : "Checking whether your payment was sent.";
-  else if (ctx.payRefused) reason = `This click sent no payment: ${ctx.payRefused}. Reload the page to review again.`;
+  else if (ctx.payRefused) reason = `No payment sent: ${ctx.payRefused}. Reload to review again.`;
   else if (ctx.paying) reason = "Checking the offer again before paying.";
   else if (ctx.variant !== "genuine" || !ctx.passed) reason = "A required check is missing or failed. Paying is disabled for this offer.";
   else if (routeProblem) reason = routeProblem;
@@ -832,7 +840,7 @@ function payControls(ctx, rec, token) {
     ctx.payButton.disabled = Boolean(reason) || !liveOffer(ctx, token);
   }
   const fallback = !rec && !ctx.paying && reason && ctx.passed && state.cfg?.recordedRun ? el("p", { class: "payment-fallback small" }, el("a", { href: "#/recorded" }, "See a recorded run instead"), " (a recording of an earlier real purchase, clearly marked; nothing is paid).") : null;
-  return { controls: showActions ? ctx.paymentButtons : null, words: reason ?? "Your channel is ready. Pay sends one payment. Keep the purchase record in this browser to resume without resending.", fallback };
+  return { controls: showActions ? ctx.paymentButtons : null, words: reason ?? "Your channel is ready. Pay sends one payment. Keep this browser's record to avoid resending.", fallback };
 }
 
 function progressView(ctx, rec) {

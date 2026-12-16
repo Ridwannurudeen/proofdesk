@@ -119,6 +119,7 @@ const cfg = loadConfig({
 const { server } = await createApp(cfg);
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const origin = `http://127.0.0.1:${server.address().port}`;
+const app = `${origin}/app`;
 
 const ctx = await chromium.launchPersistentContext(dirs.profile, { executablePath: findChrome(), headless: true });
 const page = ctx.pages()[0] ?? (await ctx.newPage());
@@ -153,8 +154,39 @@ const noXss = async () => {
 };
 
 try {
+  await step("the landing page at / loads without the app or its Fiber node", async () => {
+    const appAssets = [];
+    const track = (r) => /^\/(?:js\/(?:app|node)\.js$|vendor(?:-bundle)?\/|wasm\/)/.test(new URL(r.url()).pathname) && appAssets.push(new URL(r.url()).pathname);
+    page.on("request", track);
+    try {
+      await page.goto(origin + "/");
+      await page.getByRole("heading", { level: 1, name: "Would you ship this release?" }).waitFor();
+      assert.equal(await page.getByRole("link", { name: "Open the work desk" }).getAttribute("href"), "/app");
+      await page.waitForLoadState("networkidle");
+    } finally {
+      page.off("request", track);
+    }
+    assert.deepEqual(appAssets, []);
+    assert.equal(await page.evaluate(() => window.proofdesk), undefined);
+    assert.equal(handoffs, 0);
+  });
+
+  await step("a legacy /#/ bookmark forwards to the same route under /app", async () => {
+    // Its own tab, so the main page still starts its node from a cold load below.
+    const tab = await ctx.newPage();
+    tab.on("pageerror", (e) => pageErrors.push(String(e.message)));
+    try {
+      await tab.goto(origin + "/#/recorded");
+      await tab.waitForURL(`${app}#/recorded`);
+      await tab.getByRole("heading", { name: "Recorded run" }).waitFor({ timeout: 30000 });
+    } finally {
+      await tab.close();
+    }
+  });
+
   await step("page is cross-origin isolated and the in-tab node starts under the CSP", async () => {
-    await page.goto(origin + "/");
+    // The catalogue stays lightweight; an offer route starts the node.
+    await page.goto(`${app}#/c/uitest`);
     assert.equal(await page.evaluate(() => self.crossOriginIsolated), true);
     await page.waitForFunction(() => window.proofdesk?.state.node?.info, null, { timeout: 90000 });
     const v = await page.evaluate(() => `${window.proofdesk.state.node.info.version} ${window.proofdesk.state.node.info.commit_hash}`);
@@ -219,7 +251,7 @@ try {
   });
 
   await step("challenges screen renders hostile text as text", async () => {
-    await page.goto(origin + "/#/");
+    await page.goto(app + "#/");
     await page.getByRole("link", { name: "Review the sealed report" }).waitFor();
     assert.ok((await page.locator("main").textContent()).includes('<img src=x onerror="window.__xss=1">'));
     assert.ok(!/\bnull\b|undefined|\[object/.test(await page.locator("main").textContent()), "stray null/undefined text");
@@ -250,7 +282,7 @@ try {
 
   await step("altered offers are marked rejected and have no pay button", async () => {
     for (const v of ["altered-invoice", "altered-proof"]) {
-      await page.goto(`${origin}/#/c/uitest/${v}`);
+      await page.goto(`${app}#/c/uitest/${v}`);
       await page.getByRole("heading", { name: "Altered offer" }).waitFor({ timeout: 30000 });
       await page.getByText("Rejected. A check failed").waitFor();
       assert.equal(await page.getByRole("button", { name: /& open$/ }).count(), 0);
@@ -258,7 +290,7 @@ try {
   });
 
   await step("evidence drawer opens and closes with Escape", async () => {
-    await page.goto(`${origin}/#/c/uitest`);
+    await page.goto(`${app}#/c/uitest`);
     await page.getByRole("heading", { name: "Review and pay" }).waitFor({ timeout: 30000 });
     await page.getByRole("button", { name: "Open the evidence" }).click();
     assert.equal(await page.locator("#evidence").isVisible(), true);
@@ -271,7 +303,7 @@ try {
 
   // ---------- review 1 (app parts); each step failed before its fix ----------
   await step("r1-8: the evidence drawer renders its hash-match list, with no stray null or [object] text", async () => {
-    await page.goto(`${origin}/#/c/uitest`);
+    await page.goto(`${app}#/c/uitest`);
     await page.getByRole("heading", { name: "Review and pay" }).waitFor({ timeout: 30000 });
     await page.evaluate(() => {
       const ctx = { offer: { offer_id: "x" }, receipt: new Uint8Array(4), receiptSha256: "aa", challenge: { image_id: "00", old_rev: "r", network: "testnet" }, journal: null, fields: null, invoice: "inv", challengeSha256: "bb" };
@@ -295,7 +327,7 @@ try {
 
   await step("r1-8: a malformed hash shows an error screen, not an unhandled error", async () => {
     const before = pageErrors.length;
-    await page.goto(`${origin}/#/c/%E0%A4%A`);
+    await page.goto(`${app}#/c/%E0%A4%A`);
     await page.getByRole("heading", { name: "Could not load this page" }).waitFor({ timeout: 10000 });
     assert.ok(await page.getByRole("button", { name: "Retry" }).isVisible());
     assert.equal(pageErrors.length, before, pageErrors.slice(before).join(" | "));
@@ -361,7 +393,7 @@ try {
   });
 
   await step("r1-8: the node watcher repaints only on change, not every 5 s", async () => {
-    await page.goto(`${origin}/#/c/uitest`);
+    await page.goto(`${app}#/c/uitest`);
     await page.getByRole("heading", { name: "Review and pay" }).waitFor({ timeout: 30000 });
     await page.evaluate(() => {
       const { state, watchNode } = window.proofdesk;
@@ -424,21 +456,68 @@ try {
   });
 
   await step("r2-6: Pay is held off during the re-check, and nothing happens if the visitor moved on", async () => {
-    const r = await page.evaluate(async () => {
-      const { pay, purchases, state } = window.proofdesk;
-      let paints = 0;
-      const ctx = { variant: "genuine", passed: true, challengeId: "uitest", offer: { offer_id: "r2-nav" }, fields: { paymentHash: "88".repeat(32) }, invoice: "x", rows: [], repaint() { paints++; } };
-      const p = pay(ctx, state.view - 1); // a view the visitor has already left
-      const during = ctx.paying;
-      const second = pay(ctx, state.view - 1); // a second click while the first is checking
-      await Promise.all([p, second]);
-      return { during, after: ctx.paying, refused: ctx.payRefused ?? null, rec: purchases.get(localStorage, "r2-nav"), paints };
+    // The re-check's challenge fetch is held so the clicks land while it runs.
+    let release;
+    const held = new Promise((ok) => (release = ok));
+    const recheckUrl = "**/api/challenges/uitest/file";
+    await page.route(recheckUrl, async (route) => {
+      await held;
+      await route.continue();
     });
-    assert.equal(r.during, true, "Pay must be marked busy while re-checking");
-    assert.equal(r.after, false);
-    assert.equal(r.refused, null, "a stale view must not be repainted with a refusal");
-    assert.equal(r.rec, null);
-    assert.equal(r.paints, 1, "the second click must not start a second check");
+    try {
+      await page.evaluate(() => {
+        const { pay, state } = window.proofdesk;
+        const button = document.body.appendChild(Object.assign(document.createElement("button"), { id: "r2-pay", textContent: "Pay" }));
+        button.style.cssText = "position:fixed;top:0;left:0;z-index:99";
+        const r2 = window.__r2 = {
+          saved: { scratch: state.scratch, usable: state.usable, spendable: state.spendable, funding: state.funding },
+          sendPayment: state.node.sendPayment, hubChannels: state.node.hubChannels,
+          sends: 0, balanceReads: 0, paints: 0, runs: [],
+        };
+        // A ready channel, so the click passes every gate up to the re-check.
+        Object.assign(state, { scratch: false, usable: true, spendable: 10n ** 12n, funding: null });
+        state.node.sendPayment = async () => { r2.sends++; throw new Error("r2-6 must not send"); };
+        state.node.hubChannels = async () => { r2.balanceReads++; return []; };
+        const token = state.view;
+        r2.ctx = {
+          variant: "genuine", passed: true, challengeId: "uitest", challenge: { price_shannons: "100000000" }, route: null,
+          offer: { offer_id: "r2-nav" }, fields: { paymentHash: "88".repeat(32) }, invoice: "x", rows: [],
+          reviewHash: location.hash, payButton: button, repaint() { r2.paints++; },
+        };
+        button.addEventListener("click", (event) => r2.runs.push(pay(r2.ctx, token, event)));
+      });
+      await page.click("#r2-pay");
+      await page.waitForFunction(() => window.__r2.ctx.paying === true);
+      await page.click("#r2-pay"); // a second click while the first is checking
+      await page.evaluate(() => { location.hash = "#/recorded"; }); // the visitor moves on mid-check
+      const during = await page.evaluate(() => ({ sends: window.__r2.sends, paints: window.__r2.paints, runs: window.__r2.runs.length }));
+      release();
+      const r = await page.evaluate(async () => {
+        const r2 = window.__r2;
+        await Promise.all(r2.runs);
+        return { after: r2.ctx.paying, refused: r2.ctx.payRefused ?? null, rec: window.proofdesk.purchases.get(localStorage, "r2-nav"), paints: r2.paints, sends: r2.sends, balanceReads: r2.balanceReads };
+      });
+      assert.deepEqual(during, { sends: 0, paints: 1, runs: 2 }, "a payment was sent, or a second check started, during the re-check");
+      assert.equal(r.after, false);
+      assert.equal(r.refused, null, "a stale view must not be repainted with a refusal");
+      assert.equal(r.rec, null);
+      assert.equal(r.paints, 1, "the second click must not start a second check");
+      assert.equal(r.sends, 0, "nothing may be sent once the visitor moved on");
+      assert.equal(r.balanceReads, 0);
+    } finally {
+      release();
+      await page.unroute(recheckUrl);
+      await page.evaluate(() => {
+        const r2 = window.__r2;
+        if (!r2) return;
+        const { state } = window.proofdesk;
+        Object.assign(state, r2.saved);
+        state.node.sendPayment = r2.sendPayment;
+        state.node.hubChannels = r2.hubChannels;
+        document.getElementById("r2-pay")?.remove();
+        delete window.__r2;
+      });
+    }
   });
 
   await step("r2-6: an altered offer's evidence has no download of the unaltered files", async () => {
@@ -453,7 +532,7 @@ try {
   });
 
   await step("r2-4: the recorded run re-checks its invoice in the browser and re-runs nothing unless every check passes", async () => {
-    await page.goto(`${origin}/#/recorded`);
+    await page.goto(`${app}#/recorded`);
     await page.getByRole("heading", { name: "Recorded run" }).waitFor({ timeout: 30000 });
     const rows = await page.locator(".checks li").evaluateAll((ls) => ls.map((l) => `${l.className}:${l.querySelector(".label").textContent}`));
     assert.ok(rows.some((x) => /^fail:The recorded invoice/.test(x)), `the fixture's invoice is not real, so its check must fail: ${rows.join(" | ")}`);
@@ -471,7 +550,7 @@ try {
       loadOrCreateKeys();
       localStorage.setItem("proofdesk.purchase.off-a", JSON.stringify({ offer_id: "off-a", challenge_id: "uitest", payment_hash: H, invoice: inv, route: "browser", state: "intent", created_at: new Date().toISOString() }));
     }, { H, inv: invoices.sha.invoice });
-    await page.goto(`${origin}/#/o/uitest/off-a`);
+    await page.goto(`${app}#/o/uitest/off-a`);
     await page.reload();
     await page.getByText("This tab closed before the payment was sent").waitFor({ timeout: 90000 });
     const rec = await page.evaluate(() => JSON.parse(localStorage.getItem("proofdesk.purchase.off-a")));
@@ -489,7 +568,7 @@ try {
     await page.evaluate(({ H, inv }) => {
       localStorage.setItem("proofdesk.purchase.off-b", JSON.stringify({ offer_id: "off-b", challenge_id: "uitest", payment_hash: H, invoice: inv, route: "browser", state: "sent", slow: true, created_at: new Date().toISOString() }));
     }, { H, inv: invoices.sha2.invoice });
-    await page.goto(`${origin}/#/c/uitest`);
+    await page.goto(`${app}#/c/uitest`);
     await page.reload();
     await page.waitForFunction(() => location.hash === "#/o/uitest/off-b", null, { timeout: 30000 });
     await page.getByRole("status").filter({ hasText: "resumes checking without resending while it retains the purchase record." }).waitFor({ timeout: 30000 });
@@ -499,18 +578,18 @@ try {
   });
 
   await step("r1-4: a pending or settled purchase blocks every other offer of that challenge", async () => {
-    await page.goto(`${origin}/#/o/uitest/off-a`);
+    await page.goto(`${app}#/o/uitest/off-a`);
     await page.waitForFunction(() => location.hash === "#/o/uitest/off-b", null, { timeout: 15000 });
     const saved = await page.evaluate(() => localStorage.getItem("proofdesk.purchase.off-b"));
     await page.evaluate(() => {
       const r = JSON.parse(localStorage.getItem("proofdesk.purchase.off-b"));
       localStorage.setItem("proofdesk.purchase.off-b", JSON.stringify({ ...r, state: "settled", preimage: "00".repeat(32) }));
     });
-    await page.goto(`${origin}/#/`);
-    await page.goto(`${origin}/#/c/uitest`);
+    await page.goto(`${app}#/`);
+    await page.goto(`${app}#/c/uitest`);
     await page.waitForFunction(() => location.hash === "#/o/uitest/off-b", null, { timeout: 15000 });
     await page.evaluate((s) => localStorage.setItem("proofdesk.purchase.off-b", s), saved);
-    await page.goto(`${origin}/#/`);
+    await page.goto(`${app}#/`);
   });
 
   await step("settle endpoint: wrong preimage refused, right one accepted and releases the fix", async () => {
@@ -529,9 +608,11 @@ try {
     }
     assert.equal((await fetch(origin + "/api/admin/config")).status, 404);
     assert.equal((await fetch(origin + "/api/admin/sign", { method: "POST", body: "{}" })).status, 404);
-    const h = (await fetch(origin + "/")).headers;
-    assert.equal(h.get("cross-origin-embedder-policy"), "require-corp");
-    assert.match(h.get("content-security-policy"), /script-src 'self' 'wasm-unsafe-eval'/);
+    for (const url of [origin + "/", app]) {
+      const h = (await fetch(url)).headers;
+      assert.equal(h.get("cross-origin-embedder-policy"), "require-corp", url);
+      assert.match(h.get("content-security-policy"), /script-src 'self' 'wasm-unsafe-eval'/, url);
+    }
     const verifier = await fetch(origin + "/verify.html");
     assert.equal(verifier.status, 200);
     assert.match(await verifier.text(), /Verify a sealed report/);
@@ -540,7 +621,7 @@ try {
   await step("r3-3: the SEALED tape never covers the offer id, on a desktop or a phone", async () => {
     for (const width of [1280, 900, 375]) {
       await page.setViewportSize({ width, height: 900 });
-      await page.goto(`${origin}/#/o/uitest/off-b`);
+      await page.goto(`${app}#/o/uitest/off-b`);
       await page.locator(".sealed .doc-head").waitFor({ timeout: 30000 });
       const overlap = await page.evaluate(() => {
         const head = document.querySelector(".sealed .doc-head").getBoundingClientRect();
@@ -557,21 +638,21 @@ try {
 
   await step("phone width: no horizontal page scroll", async () => {
     await page.setViewportSize({ width: 375, height: 800 });
-    await page.goto(`${origin}/#/o/uitest/off-b`);
+    await page.goto(`${app}#/o/uitest/off-b`);
     await page.getByRole("status").filter({ hasText: "resumes checking without resending while it retains the purchase record." }).waitFor({ timeout: 30000 }).catch(async (e) => {
       throw new Error(`${e.message.split("\n")[0]}; url ${page.url()}; main: ${(await page.locator("main").textContent()).slice(0, 300)}`);
     });
     const w = await page.evaluate(() => document.documentElement.scrollWidth);
     assert.ok(w <= 375, `page is ${w}px wide`);
     await shot("phone-pending");
-    await page.goto(`${origin}/#/`);
+    await page.goto(`${app}#/`);
     await page.locator("main .card").first().waitFor();
     const w2 = await page.evaluate(() => document.documentElement.scrollWidth);
     assert.ok(w2 <= 375, `challenges page is ${w2}px wide`);
   });
 
   await step("evidence drawer offers the published receipt.bin and meta.json byte for byte", async () => {
-    await page.goto(`${origin}/#/c/uitest`);
+    await page.goto(`${app}#/c/uitest`);
     await page.getByRole("heading", { name: /Review and pay|Altered offer/ }).waitFor({ timeout: 30000 }).catch(() => {});
     const r = await page.evaluate(async () => {
       const id = document.querySelector(".doc-head")?.textContent.split("offer ")[1];
@@ -600,7 +681,7 @@ try {
   await step("a second tab does not start a second node", async () => {
     // The first tab holds the lock regardless of its node's funding.
     const tab = await ctx.newPage();
-    await tab.goto(origin + "/");
+    await tab.goto(`${app}#/c/uitest`);
     await tab.waitForFunction(() => /another tab/.test(document.querySelector("#node-status .words").textContent), null, { timeout: 20000 });
     await tab.close();
   });
@@ -612,7 +693,7 @@ try {
       const real = n.sendPayment.bind(n);
       n.sendPayment = (...a) => (window.__sends++, real(...a));
     });
-    await page.goto(`${origin}/#/recorded`);
+    await page.goto(`${app}#/recorded`);
     await page.getByRole("heading", { name: "Recorded run" }).waitFor({ timeout: 30000 });
     const banner = await page.locator(".recording-banner").textContent();
     assert.match(banner, /^RECORDED RUN, NOT LIVE\./);

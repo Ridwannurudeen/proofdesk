@@ -165,7 +165,7 @@ variables such as `SITE_HOST`, `HUB_HOST` and `WEB_HOST` are owner-supplied.
    `PROOFDESK_RECORDED_RUN` pointing to the real paid-run file and retain
    the matching settled offer state. After restarting the app with that
    setting, fetch `/api/config` and check `recordedRun: true`, then open
-   `/#/recorded` to verify its label and live checks. Publish the separate
+   `/app#/recorded` to verify its label and live checks. Publish the separate
    video and verifier links only when approved. Run
    [all four rehearsals](states.md) before announcing the public URL.
 

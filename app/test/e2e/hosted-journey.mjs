@@ -135,16 +135,25 @@ async function buyerChecks(page, minimum = 14) {
 export async function payEnabled(page, timeout = Number(process.env.HOSTED_TIMEOUT_MS ?? 120000)) {
   try {
     await page.waitForFunction(() => {
-      const button = document.querySelector('main .pay button[aria-describedby="payment-progress"]');
+      const button = document.querySelector('main .pay button.primary[aria-describedby="payment-progress"]');
       const status = document.getElementById("payment-progress")?.textContent ?? "";
       return button && !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
-        !/getting your payment channel ready|waiting for your payment channel to be ready/i.test(status);
+        !/setting up your payment channel|waiting for your payment channel to be ready/i.test(status);
     }, undefined, { timeout });
   } catch (error) {
     const status = (await page.locator("main .pay [role=status]").allTextContents()).join(" | ");
     throw new Error(status ? `${error.message} (${status})` : error.message, { cause: error });
   }
   return page.getByRole("button", { name: payName });
+}
+
+// Channel setup is its own trusted press and never pays. Setup appears once the
+// browser node has started; a browser that already holds a funded channel gets an
+// enabled Pay instead.
+export async function setUpChannel(page, timeout = Number(process.env.HOSTED_TIMEOUT_MS ?? 120000)) {
+  const setup = page.getByRole("button", { name: "Set up payment channel", exact: true });
+  await setup.or(page.locator("main .pay button.primary:enabled")).first().waitFor({ timeout });
+  if (await setup.isVisible()) await setup.click();
 }
 
 const field = (section, label) => section.getByText(label, { exact: true }).locator("+ dd").textContent();
@@ -165,9 +174,10 @@ function checkTiming(name, elapsed, limit, budget = limit) {
 }
 
 async function readJourney(page, origin, diagnostics, timeout, slowLine) {
+  const app = new URL("/app", origin).href;
   let stockHref;
   await step("Home shows a sealed offer and price on the first screen", async () => {
-    await navigate(page, origin);
+    await navigate(page, app);
     const offer = page.getByRole("link", { name: /^Review the sealed report · [\d.]+ test CKB$/ });
     await offer.waitFor();
     const box = await offer.boundingBox();
@@ -187,7 +197,7 @@ async function readJourney(page, origin, diagnostics, timeout, slowLine) {
   // Start a new document so the decision timing excludes time spent on the home checks.
   await page.goto("about:blank");
   await step("Stock offer has every buyer check passing", async () => {
-    await navigate(page, new URL(stockHref, origin).href);
+    await navigate(page, new URL(stockHref, app).href);
     return buyerChecks(page);
   });
   await step("Time to first decision", async () => {
@@ -259,6 +269,7 @@ async function readJourney(page, origin, diagnostics, timeout, slowLine) {
 }
 
 async function buyReport(page) {
+  await setUpChannel(page);
   await (await payEnabled(page)).click();
   await page.getByRole("heading", { name: "Report opened", exact: true }).waitFor({ timeout: 240000 });
   const receipt = page.getByRole("region", { name: "Fiber receipt", exact: true });
@@ -473,7 +484,7 @@ async function main() {
       });
       await readJourney(page, url.origin, diagnostics, timeout, timeoutText !== undefined);
     } else {
-      await navigate(page, url.origin);
+      await navigate(page, new URL("/app", url).href);
       const config = await healthyConfig(page);
       if (mode === "buy") await buyJourney(page, url.origin, config, handoffs);
       else await visitorJourney(page, url.origin, handoffs);
