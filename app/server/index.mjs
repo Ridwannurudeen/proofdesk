@@ -517,6 +517,7 @@ export async function createApp(cfg, { admin = null } = {}) {
       return serveFile(res, path.join(cfg.nodeModules, "yaml", "browser"), p.slice("/vendor/yaml/".length));
     }
     if (get && (p === "/" || p === "/index.html")) return serveFile(res, path.resolve(cfg.webDir), "index.html");
+    if (get && (p === "/app" || p === "/app/" || p === "/app.html")) return serveFile(res, path.resolve(cfg.webDir), "app.html");
     if (get && p === "/verify.html") return serveFile(res, path.resolve(cfg.webDir), "verify.html");
     if (get && p === "/rehearsal.html") return serveFile(res, path.resolve(cfg.webDir), "rehearsal.html");
     if (get && /^\/(js|css|admin|vendor-bundle)\//.test(p)) return serveFile(res, path.resolve(cfg.webDir), p.slice(1));

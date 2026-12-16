@@ -1,43 +1,80 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
-<title>Proofdesk · Verify a report before paying</title>
-<link rel="stylesheet" href="/css/proofdesk.css">
-<link rel="stylesheet" href="/css/review-desk.css">
-<script type="module" src="/js/app.js"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Proofdesk lets software maintainers check a regression report before they choose to pay for it.">
+  <title>Proofdesk | Verify regression evidence before paying</title>
+  <link rel="stylesheet" href="/css/proofdesk.css">
+  <link rel="stylesheet" href="/css/review-desk.css">
+  <link rel="stylesheet" href="/css/landing.css">
+  <script type="module" src="/js/landing.js"></script>
 </head>
-<body>
-<a class="skip" href="#main">Skip to content</a>
-<header class="masthead">
-  <a class="brand" href="#/">Proofdesk</a>
-  <span class="network">CKB testnet</span>
-  <button type="button" class="menu" aria-controls="navigation" aria-expanded="false">Menu</button>
-  <nav class="sidenav" id="navigation" aria-label="Proofdesk"><a href="#/">Work desk</a> <a href="#/maintainer">Maintainer</a> <a href="#/desk">Researcher's desk</a> <a href="/verify.html">Verify proof</a></nav>
-</header>
-<div class="context">
-  <p class="role" id="role" data-role="none" aria-live="polite"><span class="role-name">Visitor</span> <span class="role-words">Pick a side</span></p>
-  <div class="node-status" id="node-status" role="status" aria-live="polite">
-    <span class="dot" aria-hidden="true"></span><span class="words">Fiber · CKB testnet</span>
-  </div>
-</div>
-<main id="main" tabindex="-1">
-  <p class="loading" role="status">Loading Proofdesk…</p>
-  <noscript><p class="notice">Proofdesk runs a Fiber node in this page, so it needs JavaScript.</p></noscript>
-</main>
-<aside class="drawer" id="evidence" aria-labelledby="evidence-title" hidden>
-  <div class="drawer-head">
-    <h2 id="evidence-title">Evidence</h2>
-    <button type="button" class="link" id="evidence-close">Close</button>
-  </div>
-  <div class="drawer-body" id="evidence-body"></div>
-</aside>
-<footer class="colophon">
-  <p><a class="rehearsal-link" href="/rehearsal.html">Try a signed practice example</a> Compare a report counter before and after a wording fix. No payment or proof required.</p>
-  <p>CKB testnet only, with operator-funded channels. Proofdesk created the stock challenges from public historical bugs. They use a shared demo maintainer key. Challenges you create use your browser's private key. Our server and demo prover see inputs submitted at the researcher's desk. The prover holds the payment key, and the demo researcher's node receives any payment. The encryption has yet to undergo independent review.</p>
-  <p>Prior art: the Fiber docs tutorials on paying to unlock content, ZKCP, PCP, zkPoEX.</p>
-</footer>
+<body class="public-landing">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="landing-header">
+    <a class="brand" href="/">Proofdesk</a>
+    <nav aria-label="Proofdesk navigation">
+      <a href="#evidence">Public example</a>
+      <a href="#how">How it works</a>
+      <a class="portal" href="/app">Work desk</a>
+    </nav>
+  </header>
+  <main id="main">
+    <section class="launch" aria-labelledby="landing-title">
+      <div class="launch-lead">
+        <h1 id="landing-title">Verify a regression report before you pay for it.</h1>
+        <p>Maintainers set the rule. Contributors can show where an earlier release breaks it without showing the buyer the test case up front.</p>
+        <a class="button primary launch-cta" href="/app">Open the work desk <svg aria-hidden="true" focusable="false" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8h10m-3.8-3.8L12.5 8l-3.8 3.8"/></svg></a>
+        <p class="launch-note">The public example needs no wallet or payment. Purchases in the app use CKB testnet.</p>
+      </div>
+      <section id="evidence" class="launch-exhibit" aria-labelledby="example-title">
+        <header class="exhibit-heading">
+          <h2 id="example-title">Release summary counter</h2>
+          <span>Public sample</span>
+        </header>
+        <p class="exhibit-rule"><strong>Acceptance rule</strong> Use the singular for one report. Keep both plural cases unchanged.</p>
+        <table class="exhibit-table" aria-label="Example outputs before and after the fix">
+          <thead><tr><th scope="col">Expected</th><th scope="col">Original</th><th scope="col">Revised</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">0 reports</th><td>0 reports</td><td>0 reports</td></tr>
+            <tr><th scope="row">1 report</th><td>1 reports</td><td>1 report</td></tr>
+            <tr><th scope="row">2 reports</th><td>2 reports</td><td>2 reports</td></tr>
+          </tbody>
+        </table>
+        <div class="exhibit-controls">
+          <button type="button" class="exhibit-action" id="landing-verify" aria-describedby="landing-status" disabled>Check sample signature</button>
+          <p id="landing-status" role="status" aria-atomic="true">Illustrative outputs. Signature not yet checked.</p>
+        </div>
+        <p class="exhibit-disclosure">This check authenticates the public sample against its included key. It does not verify a contributor’s identity, a private report, or a payment.</p>
+        <noscript><p class="exhibit-disclosure">Enable JavaScript to check the sample signature, or open the <a href="/rehearsal.html">standalone practice</a>.</p></noscript>
+      </section>
+    </section>
+    <section class="mechanism" id="how" aria-labelledby="mechanism-title">
+      <div class="mechanism-lead">
+        <h2 id="mechanism-title">Know what you’re buying.</h2>
+        <p>Review the evidence first. Setting up a channel does not pay for a report.</p>
+      </div>
+      <dl class="mechanism-details">
+        <div>
+          <dt>Before payment</dt>
+          <dd>Review the signed rule, whether the proof matches it, who the payment is for, and the maximum testnet cost. The proof concerns the original version, not whether a proposed fix works.</dd>
+        </div>
+        <div>
+          <dt>After payment</dt>
+          <dd>In the testnet app, a successful Fiber payment supplies the key that opens the sealed report. Channel setup and payment confirmation are separate actions.</dd>
+        </div>
+      </dl>
+    </section>
+    <div class="launch-footnote">
+      <p><strong>Testnet limits.</strong> The demo prover can see material submitted to it. Do not use the testnet desk for confidential work. The sample above is public and does not connect to Fiber.</p>
+      <a href="/rehearsal.html">Open standalone practice</a>
+    </div>
+  </main>
+  <footer class="landing-footer">
+    <a class="brand" href="/">Proofdesk</a>
+    <span>Regression evidence for software maintainers.</span>
+  </footer>
 </body>
 </html>

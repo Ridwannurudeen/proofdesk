@@ -2,6 +2,12 @@
 
 Proofdesk is a browser work desk for reviewing a narrow report before choosing whether to pay. It should open on a case, not a marketing statement. The testnet catalogue and practice evidence are separate.
 
+## Public landing
+
+The public page at / is for a new visitor, not an operator. State who decides to buy a regression report and why they can inspect proof first. Show one verifiable public example before presenting the fuller mechanism. Make the primary action Open the work desk. Keep example verification local and label its limits.
+
+The work desk is at /app. Preserve old #/ bookmarks from the former root; ordinary landing section anchors do not start the app. No Fiber, wallet or app initialization belongs on the landing page.
+
 ## Operating screen
 
 - Use one object with the rule, scope, evidence rows and a review rail. Start from the release task, not a dashboard of unrelated metrics.

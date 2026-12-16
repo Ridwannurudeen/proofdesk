@@ -4,6 +4,12 @@
 
 A maintainer signs a rule and sets a bounty. The browser checks that the proof and invoice match the sealed offer. If the maintainer buys it, Fiber settlement supplies the value that opens the report with the maintainer’s key.
 
+## Site entry points
+
+The public landing page at `/` explains proof before payment and verifies only the included public example. It does not initialize the app or its Fiber node. Open `/app` for the work desk. Older `/#/...` bookmarks forward to the same route at `/app#/...`.
+
+The local browser tests use the separate app shell and a mock offer. A workflow or bookmark that assumed the app was the bare root should use `/app`. The current checkout does not identify what is deployed.
+
 ## Try it as a maintainer
 
 1. [Open Proofdesk on Testnet](https://proofdesk.gudman.xyz) and review the sealed timestamp report. Check the signed rule, proof and invoice.

@@ -7,7 +7,7 @@ import { chromium } from "../../node_modules/playwright-core/index.mjs";
 // The real review page, buttons, state machine and browser storage. All verification,
 // channels and payments are inert doubles. Nothing is signed, decrypted, sent or replayed.
 const origin = "https://proofdesk-ui.invalid";
-const review = "/#/o/report-counter/wording-example";
+const review = "/app#/o/report-counter/wording-example";
 const price = "100000000";
 const key = "test-marker";
 const check = `const rows=(...ids)=>ids.filter(id=>id!==window.paymentFixture.omitCheck).map(id=>({
@@ -56,7 +56,7 @@ const stubs = new Map([
   ["/js/kit.js", 'export const downloadKit=()=>{throw Error("not part of this test");};'],
   ["/js/regression.js", 'export const regressionTest=()=>{throw Error("not part of this test");};'],
 ]);
-const staticPaths = new Set(["/css/proofdesk.css", "/css/review-desk.css", "/css/fonts/PublicSans-Regular.woff2", "/css/fonts/PublicSans-SemiBold.woff2", "/js/app.js", "/js/route.js", "/js/util.js", "/js/purchases.js", "/js/rehearsal.js", "/css/rehearsal.css"]);
+const staticPaths = new Set(["/css/proofdesk.css", "/css/review-desk.css", "/css/landing.css", "/js/landing.js", "/css/fonts/PublicSans-Regular.woff2", "/css/fonts/PublicSans-SemiBold.woff2", "/js/app.js", "/js/route.js", "/js/util.js", "/js/purchases.js", "/js/rehearsal.js", "/css/rehearsal.css"]);
 
 let browser;
 before(async () => {
@@ -74,7 +74,7 @@ function defer() {
 }
 
 async function fixture(t, options = {}) {
-  const { mobile = false, width = mobile ? 375 : 1100, homepage = false, omitCheck = null, previousIntent = false, blockSampleCrypto = false, ...controls } = options;
+  const { mobile = false, width = mobile ? 375 : 1100, homepage = false, entry = null, omitCheck = null, previousIntent = false, blockSampleCrypto = false, ...controls } = options;
   const ctx = await browser.newContext({
     offline: true,
     serviceWorkers: "block",
@@ -84,7 +84,7 @@ async function fixture(t, options = {}) {
   });
   const errors = [];
   const extra = [];
-  const stats = {claims:0, offerReads:0, nodeLoads:0, recheck:null, claimFails:false, changed:false, ...controls};
+  const stats = {claims:0, offerReads:0, nodeLoads:0, apiReads:0, appLoads:0, recheck:null, claimFails:false, changed:false, ...controls};
   const page = await ctx.newPage();
   t.after(async () => {
     await ctx.close();
@@ -116,14 +116,16 @@ async function fixture(t, options = {}) {
     const complete = (body, contentType, status = 200, headers = {}) => r.fulfill({ status, body, contentType, headers });
     const json = (body, status) => complete(JSON.stringify(body), "application/json", status);
     if (url.origin === origin && req.method() === "GET") {
-      if (reqPath === "/" || reqPath === "/rehearsal.html") {
-        const name = reqPath === "/" ? "index.html" : "rehearsal.html";
+      if (["/","/index.html","/app","/app/","/app.html","/rehearsal.html"].includes(reqPath)) {
+        const name = reqPath.startsWith("/app") ? "app.html" : reqPath === "/rehearsal.html" ? "rehearsal.html" : "index.html";
         return complete(await readFile(new URL("../../web/" + name, import.meta.url)), "text/html", 200, {
           "cross-origin-opener-policy": "same-origin",
           "cross-origin-embedder-policy": "require-corp",
         });
       }
       if (reqPath === "/js/node.js") stats.nodeLoads++;
+      if (reqPath === "/js/app.js") stats.appLoads++;
+      if (reqPath.startsWith("/api/")) stats.apiReads++;
       if (stubs.has(reqPath)) return complete(stubs.get(reqPath), "text/javascript");
       if (staticPaths.has(reqPath)) {
         return complete(await readFile(new URL("../../web" + reqPath, import.meta.url)),
@@ -168,8 +170,8 @@ async function fixture(t, options = {}) {
     await page.evaluate(() => window.paymentFixture.ready.release());
     await waiting(() => !!document.querySelector(".pay .primary:enabled"));
   };
-  await page.goto(origin+(homepage?"/":review));
-  if (!homepage) await page.getByRole("heading",{name:"Review and pay"}).waitFor();
+  await page.goto(origin+(entry??(homepage?"/app":review)));
+  if (!homepage && !entry) await page.getByRole("heading",{name:"Review and pay"}).waitFor();
   return {page,stats,waiting,pay,setup,progress,signals,ready};
 }
 
@@ -448,4 +450,62 @@ test("the lightweight home still resumes an existing intent without resending", 
   assert.equal(stats.nodeLoads,1);
   assert.equal(stats.claims,0);
   assert.deepEqual(await signals(),{sends:0,records:1});
+});
+
+test("the public landing page explains the product and checks the public sample without app startup", async t => {
+  for (const width of [320,375,1440]) {
+    const {page,stats,signals} = await fixture(t,{width,mobile:width<500,entry:"/"});
+    await page.getByRole("heading",{level:1,name:"Verify a regression report before you pay for it."}).waitFor();
+    const mainCta = page.getByRole("link",{name:"Open the work desk"});
+    assert.equal(await mainCta.getAttribute("href"),"/app");
+    const cta = await mainCta.boundingBox();
+    assert.ok(cta && cta.height>=44 && cta.y+cta.height<=(width<500?812:920));
+    const sample = page.getByRole("region",{name:"Release summary counter"});
+    await sample.getByText("Illustrative outputs. Signature not yet checked.").waitFor();
+    assert.equal(await sample.locator("[data-match]").count(),0);
+    const verify = sample.getByRole("button",{name:"Check sample signature"});
+    await page.waitForLoadState("networkidle");
+    assert.equal(stats.nodeLoads,0); assert.equal(stats.appLoads,0); assert.equal(stats.apiReads,0);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    if (width!==320) await snap(page,"landing-"+width);
+    if(width<500) await verify.tap(); else { await verify.focus(); await page.keyboard.press("Enter"); }
+    await sample.getByText("Sample signature verified. Original 2/3, revised 3/3.",{exact:true}).waitFor();
+    assert.equal(await sample.locator("[data-match=false]").innerText(),"1 reports");
+    assert.equal(stats.claims,0); assert.equal(stats.nodeLoads,0); assert.equal(stats.appLoads,0); assert.equal(stats.apiReads,0);
+    assert.deepEqual(await signals(),{sends:0,records:0});
+    if (width===1440) {
+      assert.equal(await sample.getByRole("button",{name:"Check sample again"}).evaluate(el=>el===document.activeElement),true);
+      await snap(page,"landing-checked-1440");
+    }
+    await mainCta.click();
+    await page.getByRole("heading",{name:"Release summary counter",level:1}).waitFor();
+    assert.equal(new URL(page.url()).pathname,"/app");
+    assert.equal(stats.nodeLoads,0);
+  }
+});
+
+test("legacy offer and maintainer bookmarks reach the work desk; editorial anchors do not", async t => {
+  const {page,stats,pay} = await fixture(t,{entry:"/#how"});
+  await page.getByRole("heading",{name:"Know what you’re buying."}).waitFor();
+  assert.equal(new URL(page.url()).hash,"#how");
+  assert.equal(stats.appLoads,0);
+  await page.goto(origin+"/#/maintainer");
+  await page.getByText("Other screen",{exact:true}).waitFor();
+  assert.equal(new URL(page.url()).pathname,"/app");
+  assert.equal(new URL(page.url()).hash,"#/maintainer");
+  await page.goto(origin+"/index.html#/o/report-counter/wording-example");
+  await page.getByRole("heading",{name:"Review and pay",level:1}).waitFor();
+  assert.equal(new URL(page.url()).pathname,"/app");
+  assert.equal(new URL(page.url()).hash,"#/o/report-counter/wording-example");
+  assert.equal(await pay.isDisabled(),true);
+});
+
+test("the public sample never claims success when signature verification is unavailable", async t => {
+  const {page,stats,signals} = await fixture(t,{entry:"/",blockSampleCrypto:true});
+  const sample = page.getByRole("region",{name:"Release summary counter"});
+  await sample.getByRole("button",{name:"Check sample signature"}).click();
+  await sample.getByText(/comparison remains unverified/i).waitFor();
+  assert.equal(await sample.locator("[data-match]").count(),0);
+  assert.equal(stats.nodeLoads+stats.appLoads+stats.apiReads+stats.claims,0);
+  assert.deepEqual(await signals(),{sends:0,records:0});
 });
