@@ -31,24 +31,25 @@
       </div>
       <section id="evidence" class="launch-exhibit" aria-labelledby="example-title">
         <header class="exhibit-heading">
-          <h2 id="example-title">Release summary counter</h2>
-          <span>Public sample</span>
+          <h2 id="example-title">Inventory export undercounts stock</h2>
+          <span>Synthetic release QA</span>
         </header>
-        <p class="exhibit-rule"><strong>Acceptance rule</strong> Use the singular for one report. Keep both plural cases unchanged.</p>
-        <table class="exhibit-table" aria-label="Example outputs before and after the fix">
-          <thead><tr><th scope="col">Expected</th><th scope="col">Original</th><th scope="col">Revised</th></tr></thead>
+        <p class="exhibit-context">Two depots carry the same item. The old export drops one depot’s 9 units.</p>
+        <p class="exhibit-rule"><strong>Acceptance rule</strong> Keep each depot row and preserve the unaffected item.</p>
+        <div class="exhibit-controls">
+          <button type="button" class="exhibit-action" id="landing-verify" aria-describedby="landing-status" disabled>Verify the sample</button>
+          <p id="landing-status" role="status" aria-atomic="true">Preview outputs. The fixture has not been checked.</p>
+        </div>
+        <table class="exhibit-table" aria-label="Inventory checks before and after the fix">
+          <thead><tr><th scope="col">Release check</th><th scope="col">Expected</th><th scope="col">Old</th><th scope="col">Fixed</th></tr></thead>
           <tbody>
-            <tr><th scope="row">0 reports</th><td>0 reports</td><td>0 reports</td></tr>
-            <tr><th scope="row">1 report</th><td>1 reports</td><td>1 report</td></tr>
-            <tr><th scope="row">2 reports</th><td>2 reports</td><td>2 reports</td></tr>
+            <tr><th scope="row">Depot rows</th><td>3</td><td>2</td><td>3</td></tr>
+            <tr><th scope="row">Units exported</th><td>28</td><td>19</td><td>28</td></tr>
+            <tr><th scope="row">Unaffected item</th><td>5 units</td><td>5 units</td><td>5 units</td></tr>
           </tbody>
         </table>
-        <div class="exhibit-controls">
-          <button type="button" class="exhibit-action" id="landing-verify" aria-describedby="landing-status" disabled>Check sample signature</button>
-          <p id="landing-status" role="status" aria-atomic="true">Illustrative outputs. Signature not yet checked.</p>
-        </div>
-        <p class="exhibit-disclosure">This check authenticates the public sample against its included key. It does not verify a contributor’s identity, a private report, or a payment.</p>
-        <noscript><p class="exhibit-disclosure">Enable JavaScript to check the sample signature, or open the <a href="/rehearsal.html">standalone practice</a>.</p></noscript>
+        <p class="exhibit-disclosure">This verifies the signature on a public fixture, then runs the three checks locally. This sample has no sealed material or payment.</p>
+        <noscript><p class="exhibit-disclosure">Enable JavaScript to check the fixture, or open the <a href="/rehearsal.html">separate wording practice</a>.</p></noscript>
       </section>
     </section>
     <section class="mechanism" id="how" aria-labelledby="mechanism-title">
@@ -59,11 +60,11 @@
       <dl class="mechanism-details">
         <div>
           <dt>Before payment</dt>
-          <dd>Review the signed rule, whether the proof matches it, who the payment is for, and the maximum testnet cost. The proof concerns the original version, not whether a proposed fix works.</dd>
+          <dd>Review the signed rule, whether the proof matches it, who the payment is for, and the maximum testnet cost. The full reproduction can stay sealed from the buyer while they review the proof.</dd>
         </div>
         <div>
           <dt>After payment</dt>
-          <dd>In the testnet app, a successful Fiber payment supplies the key that opens the sealed report. Channel setup and payment confirmation are separate actions.</dd>
+          <dd>In the testnet app, a successful Fiber payment supplies the key to open the report. The proof concerns the original version; checking a proposed fix is a separate step.</dd>
         </div>
       </dl>
     </section>

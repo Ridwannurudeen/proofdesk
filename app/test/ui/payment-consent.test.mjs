@@ -56,7 +56,7 @@ const stubs = new Map([
   ["/js/kit.js", 'export const downloadKit=()=>{throw Error("not part of this test");};'],
   ["/js/regression.js", 'export const regressionTest=()=>{throw Error("not part of this test");};'],
 ]);
-const staticPaths = new Set(["/css/proofdesk.css", "/css/review-desk.css", "/css/landing.css", "/js/landing.js", "/css/fonts/PublicSans-Regular.woff2", "/css/fonts/PublicSans-SemiBold.woff2", "/js/app.js", "/js/route.js", "/js/util.js", "/js/purchases.js", "/js/rehearsal.js", "/css/rehearsal.css"]);
+const staticPaths = new Set(["/css/proofdesk.css", "/css/review-desk.css", "/css/landing.css", "/js/landing.js", "/js/release-qa.js", "/css/fonts/PublicSans-Regular.woff2", "/css/fonts/PublicSans-SemiBold.woff2", "/js/app.js", "/js/route.js", "/js/util.js", "/js/purchases.js", "/js/rehearsal.js", "/css/rehearsal.css"]);
 
 let browser;
 before(async () => {
@@ -460,21 +460,24 @@ test("the public landing page explains the product and checks the public sample 
     assert.equal(await mainCta.getAttribute("href"),"/app");
     const cta = await mainCta.boundingBox();
     assert.ok(cta && cta.height>=44 && cta.y+cta.height<=(width<500?812:920));
-    const sample = page.getByRole("region",{name:"Release summary counter"});
-    await sample.getByText("Illustrative outputs. Signature not yet checked.").waitFor();
+    const sample = page.getByRole("region",{name:"Inventory export undercounts stock"});
+    await sample.getByText("Preview outputs. The fixture has not been checked.").waitFor();
     assert.equal(await sample.locator("[data-match]").count(),0);
-    const verify = sample.getByRole("button",{name:"Check sample signature"});
+    const verify = sample.getByRole("button",{name:"Verify the sample"});
+    const verifyBox = await verify.boundingBox();
+    assert.ok(verifyBox && verifyBox.height>=44 && verifyBox.y+verifyBox.height<=(width<500?812:920));
     await page.waitForLoadState("networkidle");
     assert.equal(stats.nodeLoads,0); assert.equal(stats.appLoads,0); assert.equal(stats.apiReads,0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     if (width!==320) await snap(page,"landing-"+width);
     if(width<500) await verify.tap(); else { await verify.focus(); await page.keyboard.press("Enter"); }
-    await sample.getByText("Sample signature verified. Original 2/3, revised 3/3.",{exact:true}).waitFor();
-    assert.equal(await sample.locator("[data-match=false]").innerText(),"1 reports");
+    await sample.getByText("Signed fixture verified. Old export misses 9 units and passes 1 of 3 checks. Fixed export passes 3 of 3.",{exact:true}).waitFor();
+    assert.deepEqual(await sample.locator("[data-match=false]").allTextContents(),["2","19"]);
+    assert.deepEqual(await sample.getByRole("row",{name:/^Units exported/}).getByRole("cell").allTextContents(),["28","19","28"]);
     assert.equal(stats.claims,0); assert.equal(stats.nodeLoads,0); assert.equal(stats.appLoads,0); assert.equal(stats.apiReads,0);
     assert.deepEqual(await signals(),{sends:0,records:0});
     if (width===1440) {
-      assert.equal(await sample.getByRole("button",{name:"Check sample again"}).evaluate(el=>el===document.activeElement),true);
+      assert.equal(await sample.getByRole("button",{name:"Verify again"}).evaluate(el=>el===document.activeElement),true);
       await snap(page,"landing-checked-1440");
     }
     await mainCta.click();
@@ -502,8 +505,8 @@ test("legacy offer and maintainer bookmarks reach the work desk; editorial ancho
 
 test("the public sample never claims success when signature verification is unavailable", async t => {
   const {page,stats,signals} = await fixture(t,{entry:"/",blockSampleCrypto:true});
-  const sample = page.getByRole("region",{name:"Release summary counter"});
-  await sample.getByRole("button",{name:"Check sample signature"}).click();
+  const sample = page.getByRole("region",{name:"Inventory export undercounts stock"});
+  await sample.getByRole("button",{name:"Verify the sample"}).click();
   await sample.getByText(/comparison remains unverified/i).waitFor();
   assert.equal(await sample.locator("[data-match]").count(),0);
   assert.equal(stats.nodeLoads+stats.appLoads+stats.apiReads+stats.claims,0);

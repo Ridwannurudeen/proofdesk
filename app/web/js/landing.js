@@ -14,31 +14,28 @@ if (!forwardLegacyBookmark()) {
     if (!event.isTrusted || button.disabled) return;
     const restoreFocus = event.detail === 0 && document.activeElement === button;
     button.disabled = true;
-    status.textContent = "Checking the sample signature…";
+    status.textContent = "Checking the fixture signature and running the export comparison…";
     delete status.dataset.result;
     for (const row of rows) for (const cell of row.cells) delete cell.dataset.match;
     try {
-      const { checkExample, signedExample, compareCounts } = await import("./rehearsal.js");
-      if (!await checkExample(signedExample)) {
-        status.textContent = "The sample signature did not match. Comparison not verified.";
+      const { verifyReleaseFixture, compareReleaseExports } = await import("./release-qa.js");
+      if (!await verifyReleaseFixture()) {
+        status.textContent = "The fixture signature did not match. Comparison not verified.";
         status.dataset.result = "unverified";
         return;
       }
-      const result = compareCounts();
-      let before = 0;
-      let after = 0;
-      result.forEach(({ expected, before: original, after: revised }, i) => {
-        rows[i].cells[0].textContent = expected;
-        rows[i].cells[1].textContent = original;
-        rows[i].cells[2].textContent = revised;
-        rows[i].cells[1].dataset.match = String(original === expected);
-        rows[i].cells[2].dataset.match = String(revised === expected);
-        before += Number(original === expected);
-        after += Number(revised === expected);
+      const { controls, originalMatches, revisedMatches, originalMissing } = compareReleaseExports();
+      controls.forEach(({ expected, original, revised, unit }, i) => {
+        const display = value => String(value) + (i === 2 ? " " + unit : "");
+        rows[i].cells[1].textContent = display(expected);
+        rows[i].cells[2].textContent = display(original);
+        rows[i].cells[3].textContent = display(revised);
+        rows[i].cells[2].dataset.match = String(original === expected);
+        rows[i].cells[3].dataset.match = String(revised === expected);
       });
-      status.textContent = "Sample signature verified. Original " + before + "/" + result.length + ", revised " + after + "/" + result.length + ".";
+      status.textContent = "Signed fixture verified. Old export misses " + originalMissing + " units and passes " + originalMatches + " of " + controls.length + " checks. Fixed export passes " + revisedMatches + " of " + controls.length + ".";
       status.dataset.result = "verified";
-      button.textContent = "Check sample again";
+      button.textContent = "Verify again";
     } catch {
       status.textContent = "Signature verification is unavailable in this browser. The comparison remains unverified.";
       status.dataset.result = "unverified";

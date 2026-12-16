@@ -6,6 +6,8 @@ Proofdesk is a browser work desk for reviewing a narrow report before choosing w
 
 The public page at / is for a new visitor, not an operator. State who decides to buy a regression report and why they can inspect proof first. Show one verifiable public example before presenting the fuller mechanism. Make the primary action Open the work desk. Keep example verification local and label its limits.
 
+The landing example is a fixed synthetic inventory export, not a private or paid report. It checks a bundled signature and calculates the original and revised outputs locally. The original drops a depot row and nine units; the revised output passes the three expected controls. The standalone work-desk exercise remains a separate wording example.
+
 The work desk is at /app. Preserve old #/ bookmarks from the former root; ordinary landing section anchors do not start the app. No Fiber, wallet or app initialization belongs on the landing page.
 
 ## Operating screen

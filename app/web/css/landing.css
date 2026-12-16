@@ -41,11 +41,15 @@
 .exhibit-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .45rem; }
 .exhibit-heading h2 { margin: 0; font-size: 1.12rem; }
 .exhibit-heading span { font: 400 .76rem/1.35 var(--mono); color: var(--accent); }
-.exhibit-rule { color: var(--ink-2); font-size: .9rem; margin: .85rem 0 .72rem; }
+.exhibit-context { color: var(--ink); font-size: .94rem; margin: .8rem 0 .6rem; }
+.exhibit-rule { color: var(--ink-2); font-size: .83rem; margin: .63rem 0 .7rem; }
 .exhibit-rule strong { color: var(--ink); display: block; font-size: .78rem; margin-bottom: .12rem; }
 .exhibit-table { width: 100%; table-layout: fixed; border-collapse: collapse; font: 400 .86rem/1.45 var(--mono); }
 .exhibit-table tr { border-bottom: 1px solid var(--rule); }
-.exhibit-table th, .exhibit-table td { text-align: start; padding: .56rem .2rem .52rem 0; font-weight: 400; }
+.exhibit-table th, .exhibit-table td { text-align: end; padding: .56rem .22rem .52rem .1rem; font-weight: 400; }
+.exhibit-table th:first-child { width: 43%; text-align: start; padding-left: 0; }
+.exhibit-table th[scope="row"] { font: 400 .8rem/1.35 var(--sans); }
+.exhibit-table th:last-child, .exhibit-table td:last-child { padding-right: 0; }
 .exhibit-table thead th { font: 400 .76rem/1.4 var(--sans); color: var(--ink-2); }
 .exhibit-table td:not([data-match]) { color: var(--ink-2); }
 .exhibit-table td[data-match="false"] { color: var(--accent); font-weight: 600; }
