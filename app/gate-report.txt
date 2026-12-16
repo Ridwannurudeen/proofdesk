@@ -1,0 +1,18 @@
+Proofdesk release gate
+
+Read sessions passed: 4/4
+Purchases skipped
+Interrupted payment skipped
+Pool available: 0 → 0
+Stock offers open: 1 → 1
+Stock offers paid: 0 → 0
+
+Viewport | Measured | Median first screen (ms) | Worst first screen (ms)
+desktop | 2 | 190.1 | 244.2
+phone | 2 | 1327.2 | 2521.7
+
+Session | Viewport | First screen (ms) | Offer checks (ms) | Console errors | Failed requests | Overflow | Small targets | Result
+read 1 | desktop | 244.2 | 58.1 | 0 | 0 | 0 | 0 | PASS
+read 2 | desktop | 136 | 51.8 | 0 | 0 | 0 | 0 | PASS
+read 3 | phone | 132.7 | 50 | 0 | 0 | 0 | 0 | PASS
+read 4 | phone throttled | 2521.7 | 2094.5 | 0 | 0 | 0 | 0 | PASS

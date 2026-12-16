@@ -175,8 +175,10 @@ export class BuyerNode {
     return this.fiber.parseInvoice({ invoice });
   }
 
-  // One call only. The caller stores its purchase intent first and never calls this twice
-  // for one offer. `maxFee` (shannons) replaces Fiber's 0.5% default when the hub charges more.
+  // The caller stores its purchase intent first and calls this once in pay(). Only resend()
+  // may call it at most once more for the same offer and invoice, when both the browser node
+  // and the server's payee check confirm nothing was paid. `maxFee` (shannons) replaces
+  // Fiber's 0.5% default when the hub charges more.
   sendPayment(invoice, maxFee, path = "full route") {
     const params = { invoice };
     if (maxFee != null) params.max_fee_amount = "0x" + BigInt(maxFee).toString(16);

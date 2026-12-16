@@ -1,6 +1,8 @@
-// Purchase intents, stored before any payment is sent. One record per offer, and the
-// record is final: once an offer has an intent, this browser never sends a payment for it
-// again, whatever happened to the first one.
+// Purchase intents, stored before any payment is sent. One record per offer: once an
+// offer has an intent, pay() never sends a payment for it again. A sent payment that the
+// browser node lost can be resent at most once (resends <= 1) with the same invoice and
+// payment hash, only after both the browser node's channel and the server's payee check
+// confirm nothing was paid.
 //
 // States:
 //   intent   stored, sendPayment not yet confirmed by the node
@@ -45,7 +47,7 @@ export function blocking(storage, challengeId) {
 
 // Returns the new record, or throws. This is the single gate in front of sendPayment: one
 // record per offer, one per payment hash, and none while the challenge has a blocking one.
-export function begin(storage, { offer_id, challenge_id, payment_hash, invoice, route, snapshot = null, buyer_channel = null }) {
+export function begin(storage, { offer_id, challenge_id, payment_hash, invoice, route, snapshot = null, buyer_channel = null, feeCap = null }) {
   if (storage.getItem(PREFIX + offer_id) !== null) throw new Error("this offer already has a payment; a second one is never sent");
   if (all(storage).some((r) => r.payment_hash === payment_hash)) throw new Error("this payment hash already has a purchase; a second one is never sent");
   const b = blocking(storage, challenge_id);
@@ -53,7 +55,7 @@ export function begin(storage, { offer_id, challenge_id, payment_hash, invoice, 
   // `snapshot`: the exact challenge file (base64), its signature and the offer that were
   // checked before paying, kept so the report can be opened again even when the server no
   // longer has them (a visitor challenge is removed when it expires).
-  const rec = { offer_id, challenge_id, payment_hash, invoice, route, state: "intent", created_at: new Date().toISOString(), ...(snapshot ? { snapshot } : {}), ...(buyer_channel ? { buyer_channel } : {}) };
+  const rec = { offer_id, challenge_id, payment_hash, invoice, route, state: "intent", created_at: new Date().toISOString(), ...(snapshot ? { snapshot } : {}), ...(buyer_channel ? { buyer_channel } : {}), ...(feeCap != null ? { feeCap: String(feeCap) } : {}) };
   try {
     storage.setItem(PREFIX + offer_id, JSON.stringify(rec));
   } catch (e) {

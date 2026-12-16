@@ -582,7 +582,55 @@ try {
     assert.match(await page.locator(".doc-head").textContent(), /offer off-b/);
   });
 
-  await step("a sent payment stays pending across reload and the genuine link returns to it", async () => {
+  // A sent payment on this page with a ready channel that matches its saved snapshot, while the
+  // node gives each `answers` in turn. Returns what the page offered after each answer.
+  const sentOnReadyChannel = (answers) => page.evaluate(async (names) => {
+    const { state, purchases, resumePurchases } = window.proofdesk;
+    const node = state.node;
+    const key = "proofdesk.purchase.off-b";
+    const original = localStorage.getItem(key);
+    const real = { getPayment: node.getPayment, hubChannels: node.hubChannels, sendPayment: node.sendPayment, parseInvoice: node.parseInvoice, usable: state.usable, funding: state.funding };
+    let sends = 0;
+    node.sendPayment = async () => { sends++; throw new Error("this step must not send"); };
+    const C = "0x" + "c1".repeat(32);
+    const visible = (re) => [...document.querySelectorAll("main button")].some((b) => !b.hidden && b.isConnected && re.test(b.textContent));
+    const replies = {
+      Created: async () => ({ status: "Created" }),
+      Inflight: async () => ({ status: "Inflight" }),
+      "lookup error": async () => { throw new Error("worker busy"); },
+      Failed: async () => ({ status: "Failed", failed_error: "no path found" }),
+      "not found": real.getPayment, // the real node has no session for this hash
+    };
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(original), feeCap: "500000", buyer_channel: { id: C, balance: "1000000000", amount: "100000000" } }));
+    // The stand-in hub cannot parse invoices; this one is the record's own hash, valid for an hour.
+    const H = JSON.parse(original).payment_hash;
+    node.parseInvoice = async () => ({ currency: "Fibt", amount: "0x5f5e100", data: { payment_hash: "0x" + H, timestamp: String(Date.now()), attrs: [{ expiry_time: "0xe10" }] } });
+    node.hubChannels = async () => [{ channel_id: C, state: { state_name: "ChannelReady" }, enabled: true, local_balance: "0x3b9aca00", offered_tlc_balance: "0x0", received_tlc_balance: "0x0" }];
+    // The stand-in hub never readies a channel, so setup is still retrying; it counts as done here.
+    let setupDone = false;
+    real.funding?.then(() => (setupDone = true), () => (setupDone = true));
+    Object.assign(state, { usable: true, funding: null });
+    const out = {};
+    try {
+      for (const name of names) {
+        node.getPayment = replies[name];
+        await new Promise((ok) => setTimeout(ok, 2000));
+        out[name] = {
+          resend: visible(/^Send the payment again$/), pay: visible(/& open$/), state: purchases.get(localStorage, "off-b").state,
+          verdict: document.querySelector("main .pay .verdict")?.textContent ?? null,
+        };
+      }
+    } finally {
+      Object.assign(node, { getPayment: real.getPayment, hubChannels: real.hubChannels, sendPayment: real.sendPayment, parseInvoice: real.parseInvoice });
+      Object.assign(state, { usable: real.usable, funding: setupDone ? null : real.funding });
+      localStorage.setItem(key, original);
+      resumePurchases(); // a Failed answer ended the check; the restored record is followed again
+      state.repaintPay?.();
+    }
+    return { ...out, sends };
+  }, answers);
+
+  await step("a sent payment stays pending across reload and is never resent while Fiber says Created or Inflight or the lookup fails", async () => {
     const H = invoices.sha2.hash.replace(/^0x/, "");
     await page.evaluate(({ H, inv }) => {
       localStorage.setItem("proofdesk.purchase.off-b", JSON.stringify({ offer_id: "off-b", challenge_id: "uitest", payment_hash: H, invoice: inv, route: "browser", state: "sent", slow: true, created_at: new Date().toISOString() }));
@@ -590,10 +638,36 @@ try {
     await page.goto(`${app}#/c/uitest`);
     await page.reload();
     await page.waitForFunction(() => location.hash === "#/o/uitest/off-b", null, { timeout: 30000 });
-    await page.getByRole("status").filter({ hasText: "resumes checking without resending while it retains the purchase record." }).waitFor({ timeout: 30000 });
+    // The page's node has no session for it and no ready channel, so it only waits.
+    await page.getByRole("status").filter({ hasText: "Your node has no record of this payment, but your channel does not yet confirm that nothing is in flight. Nothing is sent again until it does." }).waitFor({ timeout: 30000 });
     assert.equal(await page.getByRole("button", { name: /& open$/ }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Send the payment again" }).count(), 0);
+    const { sends, ...r } = await sentOnReadyChannel(["Created", "Inflight", "lookup error"]);
+    assert.equal(sends, 0);
+    for (const [name, seen] of Object.entries(r)) {
+      assert.deepEqual(seen, { resend: false, pay: false, state: "sent", verdict: null }, `${name}: ${JSON.stringify(seen)}`);
+    }
     const rec = await page.evaluate(() => JSON.parse(localStorage.getItem("proofdesk.purchase.off-b")));
     assert.equal(rec.state, "sent");
+  });
+
+  await step("not found with an unchanged balance offers the same payment again only when payee is unpaid; Failed keeps its failed verdict", async () => {
+    const unconfirmed = await sentOnReadyChannel(["not found"]);
+    assert.deepEqual(unconfirmed["not found"], { resend: false, pay: false, state: "sent", verdict: null }, JSON.stringify(unconfirmed));
+    assert.equal(unconfirmed.sends, 0);
+    await page.route("**/api/offers/off-b/invoice-status", (route) => route.fulfill({ json: { status: "unpaid" } }));
+    try {
+      const r = await sentOnReadyChannel(["not found", "Failed"]);
+      assert.deepEqual(r["not found"], { resend: true, pay: false, state: "sent", verdict: null }, JSON.stringify(r));
+      assert.equal(r.Failed.resend, false);
+      assert.equal(r.Failed.state, "failed");
+      assert.match(r.Failed.verdict, /no path found/);
+      const rec = await page.evaluate(() => JSON.parse(localStorage.getItem("proofdesk.purchase.off-b")));
+      assert.equal(rec.state, "sent", "the step must leave the record as it found it");
+      assert.equal(r.sends, 0, "offering a resend sent something without a press");
+    } finally {
+      await page.unroute("**/api/offers/off-b/invoice-status");
+    }
   });
 
   await step("r1-4: a pending or settled purchase blocks every other offer of that challenge", async () => {
@@ -658,7 +732,7 @@ try {
   await step("phone width: no horizontal page scroll", async () => {
     await page.setViewportSize({ width: 375, height: 800 });
     await page.goto(`${app}#/o/uitest/off-b`);
-    await page.getByRole("status").filter({ hasText: "resumes checking without resending while it retains the purchase record." }).waitFor({ timeout: 30000 }).catch(async (e) => {
+    await page.getByRole("status").filter({ hasText: "Nothing is sent again until it does." }).waitFor({ timeout: 30000 }).catch(async (e) => {
       throw new Error(`${e.message.split("\n")[0]}; url ${page.url()}; main: ${(await page.locator("main").textContent()).slice(0, 300)}`);
     });
     const w = await page.evaluate(() => document.documentElement.scrollWidth);

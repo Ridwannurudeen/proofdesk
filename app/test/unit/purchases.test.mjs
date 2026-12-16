@@ -53,3 +53,12 @@ test("open() lists what a reload must resume", () => {
   purchases.update(s, "o3", { state: "lost" });
   assert.deepEqual(purchases.open(s).map((r) => r.offer_id).sort(), ["o1", "o2"]);
 });
+
+test("begin() stores feeCap when given and omits it when absent", () => {
+  const s = new MemoryStorage();
+  const withCap = purchases.begin(s, { ...offer, feeCap: "500000" });
+  assert.equal(withCap.feeCap, "500000");
+  assert.equal(purchases.get(s, "o1").feeCap, "500000");
+  const withoutCap = purchases.begin(s, { ...offer, offer_id: "o2", challenge_id: "c2", payment_hash: "cd".repeat(32) });
+  assert.equal(withoutCap.feeCap, undefined);
+});

@@ -16,7 +16,8 @@ const check = `const rows=(...ids)=>ids.filter(id=>id!==window.paymentFixture.om
   export const checkReceipt=()=>rows("receipt"), checkJournal=()=>rows("challenge","maintainer");
   export const checkInvoice=()=>rows("udt","duplicates","hash_algorithm","payment_hash","amount","payee","network","expiry");
   export const allPass=rs=>rs.length>0&&rs.every(r=>r.ok);
-  export const invoiceFields=()=>({paymentHash:"fixed-mock-hash",payee:"test-receiver"});`;
+  export const invoiceFields=()=>({paymentHash:"fixed-mock-hash",payee:"test-receiver"});
+  export const PAY_MARGIN_MS=5*60000;`;
 const node = `const f=window.paymentFixture;
   export const hasNodeState=()=>f.prepared, isNotFound=()=>true;
   export class BuyerNode {

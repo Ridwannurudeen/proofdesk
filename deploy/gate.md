@@ -29,10 +29,15 @@ spending. A failed read or a change to inventory during reads blocks spending.
 
 Recovery replaces the ordinary purchase stage for that invocation. It closes
 a throttled phone context after the send and reopens the original offer with
-the same temporary Chromium profile. The check requires a settled, opened
-report with no second send or channel claim. The report distinguishes an
-unpaid, buyable offer from a settled payment. A payment that finishes before
-interruption, stays unpaid or remains unresolved fails the release check.
+the same temporary Chromium profile, then waits up to 300 s, sampling the
+payment status and hub channels every 5 s. It passes when the same payment's
+report opens, directly or after one press of the app's guarded resend, or
+when the app shows Fiber's failure verdict backed by a `Failed` status from
+Fiber. It never accepts a second send, more than one resend in the purchase
+record, or a second channel claim. A payment that finishes before
+interruption, stays unpaid and buyable, is released without Fiber reporting
+`Failed`, is still in flight at 300 s or remains unresolved fails the release
+check. The JSON report keeps every sample as `interruptionLog`.
 
 Reserve one ready channel and one open offer per attempt. The app defaults to
 three handoff attempts per client per hour. Use a fresh handoff window and keep

@@ -1,0 +1,258 @@
+{
+  "mode": "local-quick",
+  "read": [
+    {
+      "kind": "read",
+      "session": 1,
+      "viewport": "desktop",
+      "throttled": false,
+      "firstScreenMs": 244.2,
+      "offerChecksMs": 58.1,
+      "consoleErrors": [],
+      "failedRequests": [],
+      "blockedRequests": [],
+      "handoffRequests": 0,
+      "overflow": [],
+      "tapTargets": [],
+      "errors": [],
+      "challenge": "chrono-1705",
+      "checks": {
+        "count": 14,
+        "failures": []
+      },
+      "deskReplay": "rule holds",
+      "paymentActivity": {
+        "purchases": 0,
+        "payPressed": false,
+        "sendingPayment": false
+      }
+    },
+    {
+      "kind": "read",
+      "session": 2,
+      "viewport": "desktop",
+      "throttled": false,
+      "firstScreenMs": 136,
+      "offerChecksMs": 51.8,
+      "consoleErrors": [],
+      "failedRequests": [],
+      "blockedRequests": [],
+      "handoffRequests": 0,
+      "overflow": [],
+      "tapTargets": [],
+      "errors": [],
+      "challenge": "chrono-1705",
+      "checks": {
+        "count": 14,
+        "failures": []
+      },
+      "deskReplay": "rule holds",
+      "paymentActivity": {
+        "purchases": 0,
+        "payPressed": false,
+        "sendingPayment": false
+      }
+    },
+    {
+      "kind": "read",
+      "session": 3,
+      "viewport": "phone",
+      "throttled": false,
+      "firstScreenMs": 132.7,
+      "offerChecksMs": 50,
+      "consoleErrors": [],
+      "failedRequests": [],
+      "blockedRequests": [],
+      "handoffRequests": 0,
+      "overflow": [],
+      "tapTargets": [
+        {
+          "view": "catalogue",
+          "label": "Go to the testnet catalogue",
+          "width": 165.9,
+          "height": 44,
+          "passes": true
+        },
+        {
+          "view": "catalogue",
+          "label": "Review the sealed report",
+          "width": 343,
+          "height": 44,
+          "passes": true
+        },
+        {
+          "view": "offer",
+          "label": "Pay",
+          "width": 312.2,
+          "height": 44,
+          "passes": true
+        },
+        {
+          "view": "desk",
+          "label": "Try it",
+          "width": 70.6,
+          "height": 44,
+          "passes": true
+        },
+        {
+          "view": "desk",
+          "label": "Prove and send sealed offer",
+          "width": 229.5,
+          "height": 44,
+          "passes": true
+        }
+      ],
+      "errors": [],
+      "challenge": "chrono-1705",
+      "checks": {
+        "count": 14,
+        "failures": []
+      },
+      "deskReplay": "rule holds",
+      "paymentActivity": {
+        "purchases": 0,
+        "payPressed": false,
+        "sendingPayment": false
+      }
+    },
+    {
+      "kind": "read",
+      "session": 4,
+      "viewport": "phone",
+      "throttled": true,
+      "firstScreenMs": 2521.7,
+      "offerChecksMs": 2094.5,
+      "consoleErrors": [],
+      "failedRequests": [],
+      "blockedRequests": [],
+      "handoffRequests": 0,
+      "overflow": [],
+      "tapTargets": [
+        {
+          "view": "catalogue",
+          "label": "Go to the testnet catalogue",
+          "width": 165.9,
+          "height": 44,
+          "passes": true
+        },
+        {
+          "view": "catalogue",
+          "label": "Review the sealed report",
+          "width": 343,
+          "height": 44,
+          "passes": true
+        },
+        {
+          "view": "offer",
+          "label": "Pay",
+          "width": 312.2,
+          "height": 44,
+          "passes": true
+        },
+        {
+          "view": "desk",
+          "label": "Try it",
+          "width": 70.6,
+          "height": 44,
+          "passes": true
+        },
+        {
+          "view": "desk",
+          "label": "Prove and send sealed offer",
+          "width": 229.5,
+          "height": 44,
+          "passes": true
+        }
+      ],
+      "errors": [],
+      "challenge": "chrono-1705",
+      "checks": {
+        "count": 14,
+        "failures": []
+      },
+      "deskReplay": "rule holds",
+      "paymentActivity": {
+        "purchases": 0,
+        "payPressed": false,
+        "sendingPayment": false
+      }
+    }
+  ],
+  "purchases": [],
+  "interruption": null,
+  "readTarget": 4,
+  "purchaseTarget": 0,
+  "interruptionTarget": 0,
+  "before": {
+    "poolAvailable": 0,
+    "offersOpen": 1,
+    "offersPaid": 0,
+    "offers": [
+      {
+        "id": "chrono-1705",
+        "open": 1,
+        "paid": 0
+      },
+      {
+        "id": "molecule-117",
+        "open": 0,
+        "paid": 0
+      }
+    ]
+  },
+  "afterRead": {
+    "poolAvailable": 0,
+    "offersOpen": 1,
+    "offersPaid": 0,
+    "offers": [
+      {
+        "id": "chrono-1705",
+        "open": 1,
+        "paid": 0
+      },
+      {
+        "id": "molecule-117",
+        "open": 0,
+        "paid": 0
+      }
+    ]
+  },
+  "after": {
+    "poolAvailable": 0,
+    "offersOpen": 1,
+    "offersPaid": 0,
+    "offers": [
+      {
+        "id": "chrono-1705",
+        "open": 1,
+        "paid": 0
+      },
+      {
+        "id": "molecule-117",
+        "open": 0,
+        "paid": 0
+      }
+    ]
+  },
+  "errors": [],
+  "origin": "http://127.0.0.1:64190",
+  "summary": {
+    "sessionsPassed": 4,
+    "purchasesPassed": 0,
+    "interruptionsPassed": 0,
+    "timings": [
+      {
+        "viewport": "desktop",
+        "measured": 2,
+        "medianMs": 190.1,
+        "worstMs": 244.2
+      },
+      {
+        "viewport": "phone",
+        "measured": 2,
+        "medianMs": 1327.2,
+        "worstMs": 2521.7
+      }
+    ]
+  }
+}

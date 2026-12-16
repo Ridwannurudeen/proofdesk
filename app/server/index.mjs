@@ -16,6 +16,7 @@ import { Catalog, validId } from "./offers.mjs";
 import { VisitorStore, PROGRAMS, VISITOR_ID, programOf, validateVisitorChallenge, verifySignature, fulfilmentStatement } from "./visitor.mjs";
 import { JobQueue, JOB_ID, validateInput } from "./jobs.mjs";
 import { RouteHealth } from "./health.mjs";
+import { PayeeStatus } from "./routes.mjs";
 import { loadRecording } from "./recording.mjs";
 
 const TYPES = {
@@ -89,6 +90,23 @@ export async function createApp(cfg, { admin = null } = {}) {
     return ruleMod;
   };
   const limiter = new RateLimit(cfg.handoffsPerIpPerHour, 60 * 60 * 1000);
+  const invoiceStatusLimiter = new RateLimit(60, 60 * 1000);
+  const payeeStatus = new PayeeStatus({
+    receiver,
+    researcherPubkey: cfg.researcherPubkey,
+    ttlMs: 2000,
+    isSettled: (offerId) => catalog.isConsumed(offerId),
+    lookup: async (offerId) => {
+      const offer = catalog.readOffer(offerId);
+      if (!offer) return null;
+      try {
+        const { hash, payee } = await catalog.invoiceInfo(offerId, offer.invoice);
+        return { hash, payee: payee ?? offer.meta?.payee ?? null };
+      } catch {
+        return { hash: null, payee: null };
+      }
+    },
+  });
   const routeHealth = new RouteHealth({
     hub,
     statusFile: path.join(cfg.poolDir, "health.json"),
@@ -475,6 +493,18 @@ export async function createApp(cfg, { admin = null } = {}) {
       const body = await readJson(req);
       const r = await catalog.settle(m[1], String(body.preimage ?? "").toLowerCase());
       return json(res, r.status, r.status === 200 ? { fix: r.fix } : { error: r.error });
+    }
+    m = /^\/api\/offers\/([^/]+)\/invoice-status$/.exec(p);
+    if (get && m) {
+      if (!invoiceStatusLimiter.take(clientKey(req, cfg.trustProxy))) return json(res, 429, { error: "too many invoice status requests; try again later" });
+      const offerId = m[1];
+      if (!validId(offerId)) return json(res, 400, { error: "bad offer id" });
+      if (catalog.isConsumed(offerId)) return json(res, 200, { status: "paid", checked_at: new Date().toISOString() });
+      const offer = catalog.readOffer(offerId);
+      if (!offer) return json(res, 404, { error: "unknown offer" });
+      if (await researcherOnline() === false) return json(res, 200, { status: "unknown", checked_at: new Date().toISOString() });
+      const fresh = url.searchParams.get("fresh") === "1";
+      return json(res, 200, await payeeStatus.check(offerId, { fresh }));
     }
 
     if (post && p === "/api/handoff") {

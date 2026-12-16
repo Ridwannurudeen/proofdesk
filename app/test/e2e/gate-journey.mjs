@@ -18,6 +18,8 @@ const catalogueOffer = /^Review (?:the )?sealed report · [\d.]+ test CKB$/;
 const payName = /^Pay [\d.]+ CKB & open$/;
 const paymentPaths = /\/(?:api\/(?:handoff|jobs|admin|worker)\b|api\/offers\/[^/]+\/settled\b)/;
 const timeout = 120000;
+const recoveryBudget = 300000;
+const sampleEvery = 5000;
 const desktop = { width: 1440, height: 900 };
 const phone = { width: 375, height: 812 };
 const mobile = {
@@ -42,7 +44,120 @@ export function setAsideReadinessLogs(result) {
   result.consoleErrors = [...before.filter((line) => !fiberRouteLog.test(line)), ...result.consoleErrors.slice(result.consoleBeforePay)];
   result.consoleBeforePay = null;
 }
+
+const fiberNotFoundLog = /^(?:%cERROR%c crates\/fiber-lib\/src\/(?:fiber|rpc)\/payment\.rs:\d+%c |ErrorObject \{ )/;
+// Matches the strict not-found text that app/web/js/node.js `isNotFound` recognises.
+const isStrictNotFound = (line) => /payment session not found/i.test(line);
+
+// Set aside Fiber "Payment session not found" console errors logged after reopen in an
+// interrupted row when they name that row's own 64-hex payment hash.
+export function setAsideNotFoundLogs(result) {
+  if (result.kind !== "interrupted") return;
+  if (!Number.isInteger(result.consoleBeforeReopen) || result.consoleBeforeReopen < 0) return;
+  if (typeof result.paymentHash !== "string" || !/^(?:0x)?[0-9a-f]{64}$/i.test(result.paymentHash)) return;
+  const bareHash = result.paymentHash.replace(/^0x/i, "");
+  const hasOwnHash = new RegExp(`(?:^|[^0-9a-f])(?:0x)?${bareHash}(?![0-9a-f])`, "i");
+  const matches = (line) => fiberNotFoundLog.test(line) && isStrictNotFound(line) && hasOwnHash.test(line);
+  const before = result.consoleErrors.slice(0, result.consoleBeforeReopen);
+  const after = result.consoleErrors.slice(result.consoleBeforeReopen);
+  result.notFoundLogs = after.filter(matches);
+  result.consoleErrors = [...before, ...after.filter((line) => !matches(line))];
+  result.consoleBeforeReopen = null;
+}
 const round = (ms) => Math.round(ms * 10) / 10;
+
+// Interrupted payment outcomes. Recovered: the same payment settled and its report opened,
+// directly or after the one guarded resend, or Fiber's failure verdict released the offer.
+const recovered = new Set(["settled and opened", "resent once and opened", "failed and released"]);
+const paidBy = { "settled and opened": 1, "resent once and opened": 1, "failed and released": 0, "released without Fiber failure": 0, "unpaid and buyable": 0 };
+
+// A sample shows a payment genuinely in flight when Fiber still has it as Created or Inflight
+// and a hub channel carries an offered TLC balance.
+export function inFlight(sample) {
+  const offered = Array.isArray(sample?.channels) && sample.channels.some(({ offered }) => /^0x[\da-f]+$/i.test(offered ?? "") && BigInt(offered) > 0n);
+  return ["Created", "Inflight"].includes(sample?.payment?.status) && offered;
+}
+
+// What the reopened page showed after the interruption, judged. Throws on anything that is
+// never acceptable: another payment, an unpressed or repeated resend, another channel claim,
+// a report for a different payment, or no explanation at all.
+export function judgeRecovery(r) {
+  assert.equal(r.sends, 0, "retry sent another payment for the same offer");
+  assert.ok(r.resends <= (r.resendPressed ? 1 : 0), "the payment was sent again more than once or without a press");
+  const recordResends = r.recordResends ?? 0;
+  assert.ok(Number.isInteger(recordResends) && recordResends >= 0 && recordResends <= 1, "the purchase record recorded more than one resend");
+  assert.equal(r.handoffRequests, 0, "retry requested another channel after sending payment");
+  if (r.opened) {
+    assert.ok(r.samePayment && r.state === "settled", "opened report did not match the interrupted payment");
+    if (r.resendPressed) return "resent once and opened";
+    assert.ok(r.messages.every((words) => !/no money moved/i.test(words)), "a settled payment was described as no money moved");
+    return "settled and opened";
+  }
+  assert.ok(r.messages.length > 0, "recovery showed no explanation");
+  if (r.failVerdict && r.state === "failed") {
+    return r.last?.payment?.status === "Failed" ? "failed and released" : "released without Fiber failure";
+  }
+  if (r.buyable && r.state === null && r.notFound) return "unpaid and buyable";
+  if (inFlight(r.last)) return "still in flight";
+  throw new Error(`same offer did not recover (${r.state ?? "unknown"}): ${r.messages.join(" | ")}`);
+}
+
+// The node's view of an interrupted payment, read through the page's own node: the payment's
+// status or the exact lookup error, every hub channel, and the record's saved channel balance.
+async function sampleInterruption(page, hash, since) {
+  const at = Date.now() - since;
+  try {
+    const sample = await page.evaluate(async (hash) => {
+      const { state, purchases } = window.proofdesk ?? {};
+      const node = state?.node;
+      const id = location.hash.split("/").at(-1);
+      const rec = purchases?.get(localStorage, id);
+      const out = { pageMs: Math.round(performance.now()), record: rec?.state ?? null, usable: state?.usable ?? null,
+        resendOffered: state?.resend?.has(id) ?? false,
+        saved: rec?.buyer_channel ? { balance: rec.buyer_channel.balance, amount: rec.buyer_channel.amount } : null,
+        nodeStartedMs: window.__pdTimings?.nodeStarted ?? null, channelReadyMs: window.__pdTimings?.channelReady ?? null,
+        payment: null, channels: null };
+      if (!node) return out;
+      const withTimeout = (promise, label) => {
+        let timer;
+        return Promise.race([
+          promise,
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} timed out after 10 s`)), 10000); }),
+        ]).finally(() => clearTimeout(timer));
+      };
+      try {
+        const payment = await withTimeout(node.getPayment("0x" + hash), "getPayment");
+        out.payment = { status: payment.status, error: payment.failed_error ?? null };
+      } catch (error) {
+        out.payment = { status: null, error: String(error?.message ?? error) };
+      }
+      try {
+        out.channels = (await withTimeout(node.hubChannels(), "hubChannels")).map((c) => ({ saved: c.channel_id === rec?.buyer_channel?.id,
+          state: c.state?.state_name ?? null, enabled: c.enabled, local: c.local_balance,
+          offered: c.offered_tlc_balance, received: c.received_tlc_balance }));
+      } catch (error) {
+        out.channels = String(error?.message ?? error);
+      }
+      return out;
+    }, hash);
+    if (sample.payment?.error) sample.payment.error = clean(sample.payment.error);
+    if (typeof sample.channels === "string") sample.channels = clean(sample.channels);
+    return { at, ...sample };
+  } catch (error) {
+    return { at, error: clean(error.message.split("\n")[0]) };
+  }
+}
+
+function interruptionLine(log) {
+  const s = (ms) => (ms == null ? "not yet" : `${round(ms / 1000)} s`);
+  const said = (x) => x?.payment ? x.payment.status ?? `lookup error "${x.payment.error}"` : x?.error ?? "no node";
+  const offered = (x) => Array.isArray(x?.channels) ? x.channels.map((c) => c.offered).join(",") || "no channel" : "unread";
+  const last = log.samples.at(-1);
+  return `recovery log: before close ${said(log.beforeClose)}, offered TLC ${offered(log.beforeClose)}; ` +
+    `node started ${s(last?.nodeStartedMs)}, channel ready ${s(last?.channelReadyMs)}; ` +
+    `${log.samples.length} samples over ${s(last?.at)}; last ${said(last)}, offered TLC ${offered(last)}` +
+    `${log.resendPressedAt != null ? `; resend pressed at ${s(log.resendPressedAt)}` : ""}`;
+}
 
 async function json(base, pathname) {
   const res = await fetch(new URL(pathname, base), { redirect: "error", signal: AbortSignal.timeout(15000) });
@@ -113,12 +228,12 @@ async function setupPage(context, base, result, ckbRpc, fixture) {
   page.on("request", (request) => {
     if (new URL(request.url()).pathname === "/api/handoff" && request.method() === "POST") result.handoffRequests++;
   });
-  page.on("pageerror", (error) => result.consoleErrors.push(clean(error.message)));
+  page.on("pageerror", (error) => result.errors.push(`page error: ${clean(error.message)}`));
   page.on("console", (message) => {
     if (message.type() !== "error") return;
     // A resource failure names its URL only in the message location.
     const source = /^Failed to load resource/.test(message.text()) ? message.location().url : "";
-    result.consoleErrors.push(clean(source ? `${message.text()} (${source})` : message.text()));
+    result.consoleErrors.push(source ? `${message.text()} (${source})` : message.text());
   });
   page.on("requestfailed", (request) => {
     // Navigations and closing a context can cancel an otherwise healthy request.
@@ -274,6 +389,9 @@ async function interrupted(page, open, close, result) {
   await page.waitForFunction(() => window.__pdTimings?.paymentSent != null);
   const retryUrl = page.url();
   assert.match(new URL(retryUrl).hash, /^#\/o\/(chrono-1705|molecule-117)\/[a-z\d-]+$/);
+  // Read the node first, so the terminal-state snapshot below stays the last look before close.
+  const sentHash = await page.evaluate(() => window.proofdesk.purchases.get(localStorage, location.hash.split("/").at(-1))?.payment_hash);
+  const log = result.interruptionLog = { beforeClose: await sampleInterruption(page, sentHash, Date.now()), samples: [] };
   const { paymentHash, ...interruption } = await page.evaluate(() => {
     const id = location.hash.split("/").at(-1);
     const record = window.proofdesk.purchases.get(localStorage, id);
@@ -295,6 +413,8 @@ async function interrupted(page, open, close, result) {
   assert.ok(interruption.funded && interruption.sends === 1 && paymentHash, "missing funded payment intent");
 
   const handoffsBeforeRetry = result.handoffRequests;
+  result.paymentHash = paymentHash;
+  result.consoleBeforeReopen = result.consoleErrors.length;
   const resumed = await open();
   await resumed.addInitScript(() => {
     window.__gatePaymentMessages = [];
@@ -311,18 +431,35 @@ async function interrupted(page, open, close, result) {
   });
   // Reopen the original report URL to retry recovery, never a different invoice.
   // The product resumes status queries automatically from the saved intent.
+  const reopenedAt = Date.now();
   await navigate(resumed, retryUrl);
   const opened = resumed.getByRole("heading", { name: "Report opened", exact: true });
   const terminal = resumed.locator("main .pay .verdict.fail");
   const pay = resumed.getByRole("button", { name: payName });
+  const resend = resumed.getByRole("button", { name: "Send the payment again", exact: true });
   const retry = resumed.getByRole("button", { name: /^(Check payment status|Try opening again)$/ });
   const outcome = opened.or(terminal).or(pay);
+  let resendPressed = false;
   try {
-    await outcome.or(retry).first().waitFor({ timeout });
-    if (await retry.isVisible()) {
-      result.retriedWith = await retry.textContent();
-      await retry.click();
-      await outcome.first().waitFor({ timeout });
+    // Sample every 5 s until an outcome or the budget. A payment still in flight is waited
+    // for; the guarded resend is pressed at most once; a retry button is pressed once.
+    for (;;) {
+      const sample = await sampleInterruption(resumed, paymentHash, reopenedAt);
+      log.samples.push(sample);
+      if (await outcome.first().isVisible()) break;
+      const left = recoveryBudget - (Date.now() - reopenedAt);
+      if (left <= 0) break;
+      if (!resendPressed && await resend.isVisible()) {
+        resendPressed = true;
+        log.resendPressedAt = Date.now() - reopenedAt;
+        await resend.click();
+        continue;
+      }
+      if (result.retriedWith == null && await retry.isVisible()) {
+        result.retriedWith = await retry.textContent();
+        await retry.click();
+      }
+      await outcome.or(resendPressed ? outcome : resend).first().waitFor({ timeout: Math.min(sampleEvery, left) }).catch(() => {});
     }
     if (await opened.isVisible()) await verifyOpened(resumed);
   } finally {
@@ -331,36 +468,30 @@ async function interrupted(page, open, close, result) {
       return {
         messages: window.__gatePaymentMessages,
         state: rec?.state ?? null, samePayment: rec?.payment_hash === expectedHash,
+        recordResends: rec?.resends ?? 0,
         sends: performance.getEntriesByName("proofdesk-sendingPayment").length,
+        resends: performance.getEntriesByName("proofdesk-resendingPayment").length,
       };
     }, paymentHash);
     result.recovery.messages = result.recovery.messages.map(clean);
     result.recovery.handoffRequests = result.handoffRequests - handoffsBeforeRetry;
+    result.recovery.resendPressed = resendPressed;
   }
-  const { state: recovered, messages, samePayment, sends } = result.recovery;
-  assert.equal(sends, 0, "retry sent another payment for the same offer");
-  assert.equal(result.recovery.handoffRequests, 0, "retry requested another channel after sending payment");
-  if (await opened.isVisible()) {
-    assert.ok(samePayment && recovered === "settled", "opened report did not match the interrupted payment");
-    assert.ok(messages.every((words) => !/no money moved/i.test(words)), "a settled payment was described as no money moved");
-    return "settled and opened";
-  }
-  assert.ok(messages.length > 0, "recovery showed no explanation");
-  if (recovered === null && await pay.isVisible() && await pay.isEnabled() && await pay.getAttribute("aria-disabled") !== "true") {
-    const missing = await resumed.evaluate(async (hash) => {
-      const { state } = window.proofdesk;
-      const node = await state.nodeStarted;
-      const { isNotFound } = await import("/js/node.js");
-      try {
-        await node.getPayment("0x" + hash);
-        return false;
-      } catch (error) {
-        return isNotFound(error);
-      }
-    }, paymentHash);
-    if (missing) return "unpaid and buyable";
-  }
-  throw new Error(`same offer did not recover (${recovered ?? "unknown"}): ${messages.join(" | ")}`);
+  const buyable = result.recovery.state === null && await pay.isVisible() && await pay.isEnabled() &&
+    await pay.getAttribute("aria-disabled") !== "true";
+  const notFound = buyable && await resumed.evaluate(async (hash) => {
+    const { state } = window.proofdesk;
+    const node = await state.nodeStarted;
+    const { isNotFound } = await import("/js/node.js");
+    try {
+      await node.getPayment("0x" + hash);
+      return false;
+    } catch (error) {
+      return isNotFound(error);
+    }
+  }, paymentHash);
+  return judgeRecovery({ ...result.recovery, opened: await opened.isVisible(), failVerdict: await terminal.isVisible(),
+    buyable, notFound, last: log.samples.at(-1) });
 }
 
 function contextOptions(result) {
@@ -414,8 +545,8 @@ async function runSession(browser, base, result, ckbRpc, fixture, profile) {
         if (result.kind === "interrupted") {
           assert.ok(paid >= 0 && paid <= 1 && open === paid, "unexpected stock inventory delta during interruption");
         }
-        if (result.verdict || !failed(result)) {
-          const expected = result.verdict === "unpaid and buyable" ? 0 : 1;
+        const expected = result.verdict ? paidBy[result.verdict] : 1;
+        if ((result.verdict || !failed(result)) && expected != null) {
           assert.equal(paid, expected, "stock paid-count delta");
           assert.equal(open, expected, "stock open-count delta");
         }
@@ -423,7 +554,12 @@ async function runSession(browser, base, result, ckbRpc, fixture, profile) {
         result.errors.push(clean(error.message));
       }
     }
+    setAsideNotFoundLogs(result);
     setAsideReadinessLogs(result);
+    result.consoleErrors = result.consoleErrors.map(clean);
+    if (result.readinessLogs) result.readinessLogs = result.readinessLogs.map(clean);
+    if (result.notFoundLogs) result.notFoundLogs = result.notFoundLogs.map(clean);
+    delete result.paymentHash;
     if (result.consoleErrors.length) result.errors.push("browser console errors");
     if (result.failedRequests.some(({ cancelled }) => !cancelled)) result.errors.push("failed requests");
     if (result.blockedRequests.length) result.errors.push("read-only guard blocked requests");
@@ -472,8 +608,12 @@ function reportText(report) {
       result.failedRequests.filter(({ cancelled }) => !cancelled).length, result.overflow.length, small.length,
       failed(result) ? "FAIL" : "PASS"].join(" | "));
     for (const error of [...result.errors, ...result.consoleErrors]) lines.push(`  ${label}: ${error}`);
+    if (result.interruptionLog) lines.push(`  ${label}: ${interruptionLine(result.interruptionLog)}`);
     if (result.readinessLogs?.length) {
       lines.push(`  ${label}: ${result.readinessLogs.length} Fiber log line(s) from readiness dry runs retried before Pay, not counted`);
+    }
+    if (result.notFoundLogs?.length) {
+      lines.push(`  ${label}: ${result.notFoundLogs.length} Fiber log line(s) for missing payment lookups after reopen, not counted`);
     }
     for (const { method, path, error, cancelled } of result.failedRequests) {
       if (!cancelled) lines.push(`  ${label}: ${method} ${path} — ${error}`);
@@ -569,6 +709,12 @@ export async function runSpendStage(report, config, run) {
     if (report.interruption.verdict === "unpaid and buyable") {
       report.interruption.errors.push("recovery left the offer buyable, but the purchase did not open a report");
     }
+    if (report.interruption.verdict === "released without Fiber failure") {
+      report.interruption.errors.push("recovery released the offer without Fiber reporting Failed");
+    }
+    if (report.interruption.verdict === "still in flight") {
+      report.interruption.errors.push(`the payment was still in flight when the ${recoveryBudget / 1000} s recovery budget ran out`);
+    }
     return;
   }
   for (let i = 1; i <= report.purchaseTarget; i++) {
@@ -581,7 +727,7 @@ export async function runSpendStage(report, config, run) {
 export function summary(report) {
   return { sessionsPassed: report.read.filter((result) => !failed(result)).length,
     purchasesPassed: report.purchases.filter((result) => !failed(result)).length,
-    interruptionsPassed: report.interruption?.verdict === "settled and opened" ? 1 : 0,
+    interruptionsPassed: recovered.has(report.interruption?.verdict) ? 1 : 0,
     timings: timings(report.read) };
 }
 

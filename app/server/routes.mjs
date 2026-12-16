@@ -53,3 +53,85 @@ export function rebalancePlan(pair, target, keep) {
     })
     .filter((c) => c.send > 0n);
 }
+
+// Payee-side invoice status derived from the receiver node's get_invoice RPC.
+// "unpaid" only when the invoice clearly has not been paid and cannot still receive a
+// payment (Open, Expired, Cancelled). Errors, timeouts, missing invoices, mismatched
+// hashes, and unexpected shapes all map to "unknown", never "unpaid".
+export function classifyInvoiceStatus(result, expectedHash = null) {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return "unknown";
+  if (expectedHash && result.invoice?.data?.payment_hash != null) {
+    const got = String(result.invoice.data.payment_hash).replace(/^0x/i, "").toLowerCase();
+    if (got !== expectedHash.toLowerCase()) return "unknown";
+  }
+  switch (result.status) {
+    case "Open":
+    case "Expired":
+    case "Cancelled":
+      return "unpaid";
+    case "Received":
+    case "Paid":
+      return "paid";
+    default:
+      return "unknown";
+  }
+}
+
+export class PayeeStatus {
+  constructor({ receiver, researcherPubkey = "", lookup, isSettled = () => false, ttlMs = 0, timeoutMs = 2000, now = () => Date.now() }) {
+    this.receiver = receiver;
+    this.researcherPubkey = researcherPubkey.toLowerCase();
+    this.lookup = lookup;
+    this.isSettled = isSettled;
+    this.ttlMs = Math.max(0, Math.min(ttlMs, 2000));
+    this.timeoutMs = timeoutMs;
+    this.now = now;
+    this.cache = new Map();
+    this.inflight = new Map();
+  }
+
+  async check(offerId, { fresh = false } = {}) {
+    if (this.isSettled(offerId)) return { status: "paid", checked_at: new Date(this.now()).toISOString() };
+    if (fresh) return this.ask(offerId);
+    const hit = this.cache.get(offerId);
+    if (hit && this.now() - hit.at < this.ttlMs) return hit.value;
+    if (this.inflight.has(offerId)) return this.inflight.get(offerId);
+    const p = this.ask(offerId).finally(() => this.inflight.delete(offerId));
+    this.inflight.set(offerId, p);
+    return p;
+  }
+
+  async ask(offerId) {
+    const startedAt = this.now();
+    let target;
+    try {
+      target = await this.lookup(offerId);
+    } catch {
+      return { status: "unknown", checked_at: new Date(this.now()).toISOString() };
+    }
+    if (!target) throw Object.assign(new Error("unknown offer"), { status: 404 });
+    let status = "unknown";
+    if (this.receiver && target.hash && (!this.researcherPubkey || target.payee?.toLowerCase() === this.researcherPubkey)) {
+      let timer;
+      try {
+        const r = await Promise.race([
+          this.receiver.call("get_invoice", [{ payment_hash: "0x" + target.hash }]),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), this.timeoutMs); }),
+        ]);
+        status = classifyInvoiceStatus(r, target.hash);
+      } catch {
+        status = "unknown";
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const value = { status, checked_at: new Date(this.now()).toISOString() };
+    if ((status === "unpaid" || status === "paid") && this.ttlMs > 0) {
+      const prev = this.cache.get(offerId);
+      if (!prev || prev.at <= startedAt) this.cache.set(offerId, { at: startedAt, value });
+    } else {
+      this.cache.delete(offerId);
+    }
+    return value;
+  }
+}

@@ -57,6 +57,13 @@ Each offer has its own secret k and invoice.
 ## Purchase
 Store the purchase intent, then send one payment. A timeout stays pending. While the browser
 retains the purchase record, reloading resumes the status check without resending the payment.
+Created, Inflight and failed status lookups are never resent. A sent payment the node has no
+record of may be sent again at most once (`resends` capped at 1), on a press, with the same
+invoice and saved fee cap, only when the single hub channel it was paid from is connected
+and ready again in this page, carries no offered or received TLC balance or pending TLCs,
+still has the balance saved before paying, and the server's payee check reports the invoice
+as unpaid. An expired invoice or refused resend is closed only when the payee check also
+reports unpaid; otherwise the offer stays pending.
 Record a successful payment even if the opening value cannot be verified. Check
 sha256(preimage) == H, the maintainer key and the tag before decrypting. Compare the
 revealed input on the old and fixed revisions. The offline kit includes the plaintext

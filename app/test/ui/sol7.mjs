@@ -56,12 +56,12 @@ const channel = "0x" + "44".repeat(32);
 const challengeIds = ["chrono-1705", "molecule-117"];
 const fullRouteDelayMs = 10000;
 
-async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds, balanceDelay = 0, pendingPolls = 0, failed = false, holdReadiness = false, loseFirstHandoff = false, routing = null } = {}) {
+async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds, balanceDelay = 0, pendingPolls = 0, failed = false, holdReadiness = false, loseFirstHandoff = false, routing = null, payeeStatus = "unpaid" } = {}) {
   const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
   t.after(() => context.close());
   const page = await context.newPage();
   page.setDefaultTimeout(4000);
-  const stats = { handoffs: 0, handoffRequests: [], next: 0 };
+  const stats = { handoffs: 0, handoffRequests: [], next: 0, payeeStatus, invoiceStatusCalls: 0, invoiceStatusQueries: [] };
   const claims = new Set();
   const catalogue = Object.fromEntries(challengeIds.map((id) => {
     const challenge = { id, title: id, repo: "example/demo", old_rev: "1".repeat(40), rule: "The result survives storage.", image_id: "0".repeat(64), price_shannons: 100000000, network: "testnet", maintainer_pubkey: signer };
@@ -93,14 +93,19 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
       }
       async stop() {}
       async connectHub() {}
-      async hubConnected() { return true; }
+      async hubConnected() { return localStorage.getItem("fixture.hub-connected") !== "0"; }
       async hubChannels() {
         const settledBalance = localStorage.getItem("fixture.settled-balance");
         if (settledBalance !== null && ++this.balanceReads > ${balanceDelay}) {
           localStorage.setItem("fixture.balance", settledBalance);
           localStorage.removeItem("fixture.settled-balance");
         }
-        return this.funded ? [{ channel_id: ${JSON.stringify(channel)}, state: { state_name: "ChannelReady" }, enabled: true, local_balance: localStorage.getItem("fixture.balance") ?? "1000000000" }] : [];
+        const pending = localStorage.getItem("fixture.pending-tlcs");
+        const one = (id) => ({ channel_id: id, state: { state_name: "ChannelReady" }, enabled: true, local_balance: localStorage.getItem("fixture.balance") ?? "1000000000",
+          offered_tlc_balance: localStorage.getItem("fixture.offered") ?? "0x0", received_tlc_balance: "0x0",
+          ...(pending ? { pending_tlcs: JSON.parse(pending) } : {}) });
+        if (!this.funded) return [];
+        return localStorage.getItem("fixture.channels") === "2" ? [one(${JSON.stringify(channel)}), one("0x" + "45".repeat(32))] : [one(${JSON.stringify(channel)})];
       }
       async status() { return { connected: true, channels: this.funded ? 1 : 0, spendable: 1_000_000_000n }; }
       async waitUsable() {
@@ -111,15 +116,23 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
       }
       async parseInvoice(invoice) {
         const H = invoices[invoice]?.H ?? "ab".repeat(32);
-        return { currency: "Fibt", amount: 100000000, data: { payment_hash: H, timestamp: Date.now(), attrs: [
+        const timestamp = Date.now() - Number(localStorage.getItem("fixture.invoice-age") ?? 0);
+        return { currency: "Fibt", amount: 100000000, data: { payment_hash: H, timestamp, attrs: [
           { payee_public_key: ${JSON.stringify(seller)} }, { hash_algorithm: "sha256" }, { expiry_time: 3600 },
         ] } };
       }
-      async sendPayment(invoice) {
+      async sendPayment(invoice, maxFee) {
         if (!this.funded) throw new Error("no funded channel");
         localStorage.setItem("fixture.sends", String(Number(localStorage.getItem("fixture.sends") ?? 0) + 1));
+        localStorage.setItem("fixture.last-max-fee", String(maxFee ?? ""));
+        if (localStorage.getItem("fixture.fail-send") === "1") throw new Error("fixture send refused");
         const { H, k } = invoices[invoice];
         const p = { status: ${failed} ? "Failed" : "Success", payment_preimage: ${badOpening} ? "!" : k, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" };
+        if (localStorage.getItem("fixture.hold-send") === "1") {
+          // The node knows the payment and has it in flight while the send is held.
+          localStorage.setItem("fixture.payment." + H, JSON.stringify({ status: "Inflight" }));
+          while (localStorage.getItem("fixture.hold-send") === "1") await new Promise((resolve) => setTimeout(resolve, 20));
+        }
         this.polls = 0;
         localStorage.setItem("fixture.payment." + H, JSON.stringify(p));
         this.balanceReads = 0;
@@ -130,6 +143,10 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
       }
       async getPayment(hash) {
         performance.mark("fixture-payment-poll");
+        const lookup = localStorage.getItem("fixture.lookup");
+        if (lookup === "error") throw new Error("status unavailable");
+        if (lookup === "Failed") return { status: "Failed", failed_error: "fixture failure" };
+        if (lookup) return { status: lookup };
         const payment = localStorage.getItem("fixture.payment." + hash.replace(/^0x/, ""));
         if (!payment) throw new Error("payment session not found");
         if (${immediate} && !localStorage.getItem("fixture.reconciliation")) throw new Error("status unavailable");
@@ -215,11 +232,19 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
         return json({ offer: offers[`${id}-${stats.next++ % count}`], decoy_invoice: "different" });
       }
       if (c === "settled") return json({ fix: { fixed_rev: "2".repeat(40) } });
+      if (c === "invoice-status") {
+        stats.invoiceStatusCalls++;
+        stats.invoiceStatusQueries.push(url.search);
+        const next = typeof stats.payeeStatus === "function" ? stats.payeeStatus(stats.invoiceStatusCalls) : stats.payeeStatus;
+        if (next === "abort") return route.abort("failed");
+        if (next === "http500") return json({ error: "server error" }, 500);
+        return json({ status: next });
+      }
       return json(offers[b]);
     }
     return json({ error: "unconfigured fixture" }, 404);
   });
-  return { context, page, stats };
+  return { context, page, stats, invoices };
 }
 
 const pay = (page) => page.getByRole("button", { name: /Pay .* & open/ });
@@ -538,6 +563,7 @@ test("18. Home, unavailable offers, altered offers and external purchases do not
 
 test("Phone controls have 44px targets, a keyboard menu and a visible fee", async (t) => {
   const { page, stats } = await fixture(t);
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(app);
   // The practice case leads the work desk; a named control on the first screen reaches the testnet offer.
   const practice = page.getByRole("button", { name: "Check sample evidence", exact: true });
@@ -920,6 +946,393 @@ test("6. The report and fixed replay work while the server's settlement response
   await page.getByText("fixed_rev", { exact: true }).waitFor({ state: "attached" });
 });
 
+// A purchase a closed tab left in "sent", resumed by the funded node after a reload. The
+// node has no session for it unless the test says otherwise.
+const resumedOffer = "chrono-1705-0";
+const resendButton = (page) => page.getByRole("button", { name: "Send the payment again" });
+const recheckButton = (page) => page.getByRole("button", { name: "Check payment status" });
+const progressText = (page) => page.locator("#payment-progress").textContent();
+const resumedRecord = (page) => page.evaluate((id) => JSON.parse(localStorage.getItem("proofdesk.purchase." + id)), resumedOffer);
+async function resumeSent(t, { items = {}, snapshot = true, record = {}, routing = null, payeeStatus = "unpaid", beforeReload } = {}) {
+  const f = await fixture(t, { routing, payeeStatus });
+  const { page, invoices } = f;
+  const invoice = `fixture-invoice-${resumedOffer}`;
+  await page.goto(app);
+  await page.evaluate(({ rec, items, keys }) => {
+    localStorage.setItem("proofdesk.keys", keys);
+    for (const [k, v] of Object.entries(items)) localStorage.setItem(k, v);
+    localStorage.setItem("proofdesk.purchase." + rec.offer_id, JSON.stringify(rec));
+  }, { keys: routing ? JSON.stringify({ fiber: "00", ckb: "00" }) : "fixture-keys", items, rec: {
+    offer_id: resumedOffer, challenge_id: "chrono-1705", payment_hash: invoices[invoice].H, invoice, route: "browser",
+    state: "sent", feeCap: "500000", created_at: new Date().toISOString(),
+    ...(snapshot ? { buyer_channel: { id: channel, balance: "1000000000", amount: "100000000" } } : {}), ...record,
+  } });
+  await page.goto(app + `#/o/chrono-1705/${resumedOffer}`);
+  await beforeReload?.(page);
+  await page.reload();
+  return { ...f, H: invoices[invoice].H };
+}
+// The channel is ready again in this session and the node has answered `seen` for the payment;
+// then a few more polls, so a resend would have had every chance to appear.
+async function settledOn(page, seen) {
+  await page.waitForFunction(({ id, seen }) => {
+    const { state } = window.proofdesk;
+    return state.usable && state.lastProbe.get(id)?.seen === seen;
+  }, { id: resumedOffer, seen });
+  await page.waitForTimeout(1500);
+}
+
+for (const routing of [null, "trampoline"]) {
+  test(`Interrupted payment: not found on a clean channel offers one resend of the same payment${routing ? " over trampoline" : ""}, and it opens the report`, async (t) => {
+    const { page, stats, H } = await resumeSent(t, { routing });
+    await resendButton(page).waitFor();
+    assert.equal(await sentCount(page), 0, "a resend was sent without a press");
+    assert.equal(await pay(page).count(), 0);
+    assert.match(await progressText(page), /Your node's channel shows no money moved.*same invoice and payment hash/);
+    await resendButton(page).click();
+    await page.getByRole("heading", { name: "Report opened" }).waitFor();
+    assert.equal(await sentCount(page), 1);
+    const rec = await resumedRecord(page);
+    assert.equal(rec.state, "settled");
+    assert.equal(rec.payment_hash, H);
+    assert.equal(rec.resends, 1);
+    assert.equal(stats.handoffs, 0, "a resend claimed a channel");
+    if (routing) {
+      const sends = await page.evaluate(() => window.fixturePayments.filter(({ dry_run }) => !dry_run));
+      assert.equal(sends.length, 1);
+      assert.equal(sends[0].invoice, `fixture-invoice-${resumedOffer}`);
+      assert.deepEqual(sends[0].trampoline_hops, [hub]);
+    }
+  });
+}
+
+for (const [name, opts, clean] of [
+  ["a TLC is still offered", { items: { "fixture.offered": "0x5f5e164" } }, { "fixture.offered": "0x0" }],
+  ["the balance changed", { items: { "fixture.balance": "899999900" } }, { "fixture.balance": "1000000000" }],
+  ["there are two channels to the hub", { items: { "fixture.channels": "2" } }, { "fixture.channels": "1" }],
+  ["no channel snapshot was saved", { snapshot: false }, null],
+]) {
+  test(`Interrupted payment: not found but ${name} offers no resend`, async (t) => {
+    const { page } = await resumeSent(t, opts);
+    await settledOn(page, "missing");
+    assert.equal(await resendButton(page).count(), 0);
+    assert.equal(await pay(page).count(), 0);
+    assert.equal(await sentCount(page), 0);
+    assert.equal((await resumedRecord(page)).state, "sent");
+    if (clean) {
+      // The same page offers it once the channel is clean, so the check above was reached.
+      await page.evaluate((items) => Object.entries(items).forEach(([k, v]) => localStorage.setItem(k, v)), clean);
+      await resendButton(page).waitFor();
+      assert.equal(await sentCount(page), 0);
+    }
+  });
+}
+
+for (const lookup of ["Created", "Inflight", "error"]) {
+  test(`Interrupted payment: ${lookup === "error" ? "a lookup error" : lookup} shows a re-check that never resends`, async (t) => {
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    const { page } = await resumeSent(t, { items: { "fixture.lookup": lookup }, record: { slow: true }, beforeReload: (p) =>
+      p.route("**/js/node.js", async (route) => {
+        await held;
+        await route.fallback();
+      }) });
+    // Wording appears before the node has started.
+    await page.getByRole("status").filter({ hasText: "Checking this payment. Starting your payment node…" }).waitFor();
+    release();
+    const seen = lookup === "error" ? "unknown" : lookup;
+    await settledOn(page, seen);
+    assert.equal(await resendButton(page).count(), 0);
+    assert.equal(await pay(page).count(), 0);
+    assert.match(await progressText(page), lookup === "error" ? /could not report this payment's status \(status unavailable\)\. Nothing is sent again/ : new RegExp(`reports this payment as ${lookup}.*Nothing is sent again`));
+    await recheckButton(page).click();
+    await page.locator("#payment-progress").filter({ hasText: /^Checked again\./ }).waitFor();
+    assert.equal(await resendButton(page).count(), 0);
+    assert.equal(await sentCount(page), 0);
+    assert.equal((await resumedRecord(page)).state, "sent");
+  });
+}
+
+for (const [name, items] of [["a clean", {}], ["a busy", { "fixture.offered": "0x5f5e164" }]]) {
+  test(`Interrupted payment: Failed on ${name} channel keeps the failed verdict and a fresh offer, never a resend`, async (t) => {
+    const { page } = await resumeSent(t, { items: { "fixture.lookup": "Failed", ...items } });
+    await page.locator(".pay .verdict.fail").filter({ hasText: "fixture failure" }).waitFor();
+    await page.getByRole("link", { name: "Get a fresh offer" }).waitFor();
+    assert.equal(await resendButton(page).count(), 0);
+    assert.equal(await sentCount(page), 0);
+    assert.equal((await resumedRecord(page)).state, "failed");
+  });
+}
+
+test("Interrupted payment: duplicate presses, a second tab and a reload mid-resend send once", async (t) => {
+  const { context, page } = await resumeSent(t, { items: { "fixture.hold-send": "1" } });
+  await resendButton(page).scrollIntoViewIfNeeded();
+  const box = await resendButton(page).boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { clickCount: 3 });
+  await page.waitForFunction(() => Number(localStorage.getItem("fixture.sends")) === 1);
+  // The record says a resend started before the node was asked.
+  assert.equal((await resumedRecord(page)).resends, 1);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  const tab = await context.newPage();
+  await tab.goto(app + `#/o/chrono-1705/${resumedOffer}`);
+  await tab.getByText(/already open in another tab/).first().waitFor();
+  await tab.waitForTimeout(1000);
+  assert.equal(await resendButton(tab).count(), 0, "a second tab offered a resend");
+  await tab.close();
+  assert.equal(await sentCount(page), 1);
+  // Reload while the send is held: the node now knows the payment, so it is never offered again.
+  await page.reload();
+  await settledOn(page, "Inflight");
+  assert.equal(await resendButton(page).count(), 0);
+  assert.equal(await sentCount(page), 1);
+  await page.evaluate(() => localStorage.removeItem("fixture.hold-send"));
+  await page.waitForTimeout(500);
+  assert.equal(await sentCount(page), 1, "a held send was repeated after reload");
+  assert.equal((await resumedRecord(page)).state, "sent");
+});
+
+test("Interrupted payment: the tab that pressed Pay gets the same re-check and resend rule without a reload", async (t) => {
+  const { page, H } = await (async () => {
+    const f = await fixture(t);
+    return { ...f, H: f.invoices[`fixture-invoice-${resumedOffer}`].H };
+  })();
+  await page.goto(app + `#/o/chrono-1705/${resumedOffer}`);
+  await review(page);
+  await page.evaluate(() => localStorage.setItem("fixture.lookup", "Inflight"));
+  await buy(page);
+  await page.waitForFunction((id) => window.proofdesk.state.lastProbe.get(id)?.seen === "Inflight", resumedOffer);
+  assert.equal(await recheckButton(page).count(), 0, "a re-check appeared before the payment was slow");
+  // The 90 s threshold, without waiting for it.
+  await page.evaluate((id) => {
+    const key = "proofdesk.purchase." + id;
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key)), slow: true }));
+    window.proofdesk.state.repaintPay();
+  }, resumedOffer);
+  await recheckButton(page).click();
+  await page.locator("#payment-progress").filter({ hasText: /^Checked again\. Still waiting for settlement\. Your node reports this payment as Inflight/ }).waitFor();
+  assert.equal(await pay(page).count(), 0);
+  assert.equal(await resendButton(page).count(), 0);
+  // The node loses the session but the channel still shows the payment's balance change: no resend.
+  await page.evaluate((H) => {
+    localStorage.removeItem("fixture.lookup");
+    localStorage.removeItem("fixture.payment." + H);
+  }, H);
+  await settledOn(page, "missing");
+  assert.equal(await resendButton(page).count(), 0);
+  // Once the channel shows the balance saved before paying, the same rule offers it here too.
+  await page.evaluate(() => localStorage.setItem("fixture.balance", "1000000000"));
+  await resendButton(page).waitFor();
+  assert.equal(await pay(page).count(), 0, "a disabled Pay button stayed beside the resend");
+  assert.equal(await sentCount(page), 1);
+  await resendButton(page).click();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  assert.equal(await sentCount(page), 2);
+  assert.equal((await resumedRecord(page)).resends, 1);
+});
+
+test("Interrupted payment: an expired invoice is never resent and the offer is released for a fresh one", async (t) => {
+  // Valid for one more minute: inside the pay margin, so it must not be sent again.
+  const { page } = await resumeSent(t, { items: { "fixture.invoice-age": String(3600000 - 60000) } });
+  await page.locator(".pay .verdict.fail").filter({ hasText: /invoice has expired or is about to, so it cannot be sent again/ }).waitFor();
+  await page.getByRole("link", { name: "Get a fresh offer" }).waitFor();
+  assert.equal(await resendButton(page).count(), 0);
+  assert.equal(await sentCount(page), 0);
+  const rec = await resumedRecord(page);
+  assert.equal(rec.state, "failed");
+  assert.equal(await page.evaluate(() => window.proofdesk.purchases.blocking(localStorage, "chrono-1705")), null);
+});
+
+test("Interrupted payment: press-time flip to Inflight sends nothing", async (t) => {
+  const { page } = await resumeSent(t);
+  await resendButton(page).waitFor();
+  await page.evaluate((id) => {
+    const orig = window.proofdesk.state.node.getPayment.bind(window.proofdesk.state.node);
+    window.proofdesk.state.node.getPayment = async (hash) => {
+      if (window.proofdesk.state.resending.has(id)) return { status: "Inflight" };
+      return orig(hash);
+    };
+  }, resumedOffer);
+  await resendButton(page).click();
+  await page.waitForFunction((id) => !window.proofdesk.state.resending.has(id), resumedOffer);
+  assert.equal(await sentCount(page), 0);
+  const rec = await resumedRecord(page);
+  assert.equal(rec.state, "sent");
+  assert.equal(rec.resends, undefined);
+});
+
+test("Interrupted payment: press-time offered TLC or pending_tlcs sends nothing", async (t) => {
+  for (const [label, patch] of [
+    ["offered_tlc_balance", { offered_tlc_balance: "0x5f5e100" }],
+    ["pending_tlcs", { pending_tlcs: [{ id: "tlc-1" }] }],
+  ]) {
+    const { page } = await resumeSent(t);
+    await resendButton(page).waitFor();
+    await page.evaluate(({ id, patch }) => {
+      const orig = window.proofdesk.state.node.hubChannels.bind(window.proofdesk.state.node);
+      window.proofdesk.state.node.hubChannels = async () => {
+        const list = await orig();
+        return window.proofdesk.state.resending.has(id) ? list.map((c) => ({ ...c, ...patch })) : list;
+      };
+    }, { id: resumedOffer, patch });
+    await resendButton(page).click();
+    await page.waitForFunction((id) => !window.proofdesk.state.resending.has(id), resumedOffer);
+    assert.equal(await sentCount(page), 0, label);
+    const rec = await resumedRecord(page);
+    assert.equal(rec.state, "sent", label);
+    assert.equal(rec.resends, undefined, label);
+  }
+  const { page } = await resumeSent(t, { items: { "fixture.pending-tlcs": JSON.stringify([{ id: "tlc-1" }]) } });
+  await settledOn(page, "missing");
+  assert.equal(await resendButton(page).count(), 0);
+  assert.equal(await sentCount(page), 0);
+});
+
+test("Interrupted payment: hubConnected false at press sends nothing", async (t) => {
+  const { page } = await resumeSent(t);
+  await resendButton(page).waitFor();
+  await page.evaluate((id) => {
+    const orig = window.proofdesk.state.node.hubConnected.bind(window.proofdesk.state.node);
+    window.proofdesk.state.node.hubConnected = async () => {
+      if (window.proofdesk.state.resending.has(id)) return false;
+      return orig();
+    };
+  }, resumedOffer);
+  await resendButton(page).click();
+  await page.waitForFunction((id) => !window.proofdesk.state.resending.has(id), resumedOffer);
+  assert.equal(await sentCount(page), 0);
+  const rec = await resumedRecord(page);
+  assert.equal(rec.state, "sent");
+  assert.equal(rec.resends, undefined);
+});
+
+for (const status of ["paid", "unknown", "http500", "abort"]) {
+  test(`Interrupted payment: payee status ${status} blocks both resend and expired release`, async (t) => {
+    const { page } = await resumeSent(t, { payeeStatus: status });
+    await settledOn(page, "missing");
+    assert.equal(await resendButton(page).count(), 0);
+    await recheckButton(page).waitFor();
+    assert.match(await progressText(page), /could not be confirmed as unpaid/i);
+    assert.equal(await sentCount(page), 0);
+    assert.equal((await resumedRecord(page)).state, "sent");
+
+    // Expired invoice must also stay in "sent" and never offer a fresh offer when payee is not unpaid.
+    const exp = await resumeSent(t, { payeeStatus: status, items: { "fixture.invoice-age": String(3600000 - 60000) } });
+    await settledOn(exp.page, "missing");
+    assert.equal(await resendButton(exp.page).count(), 0);
+    assert.equal(await exp.page.getByRole("link", { name: "Get a fresh offer" }).count(), 0);
+    await recheckButton(exp.page).waitFor();
+    assert.match(await progressText(exp.page), /could not be confirmed as unpaid/i);
+    assert.equal((await resumedRecord(exp.page)).state, "sent");
+  });
+
+  test(`Interrupted payment: press-time payee flip to ${status} sends nothing`, async (t) => {
+    const { page, stats } = await resumeSent(t, { payeeStatus: "unpaid" });
+    await resendButton(page).waitFor();
+    const callsBefore = stats.invoiceStatusCalls;
+    stats.payeeStatus = () => (stats.invoiceStatusCalls > callsBefore ? status : "unpaid");
+    await resendButton(page).click();
+    await page.waitForFunction((id) => !window.proofdesk.state.resending.has(id), resumedOffer);
+    assert.equal(await sentCount(page), 0);
+    const rec = await resumedRecord(page);
+    assert.equal(rec.state, "sent");
+    assert.equal(rec.resends, undefined);
+  });
+}
+
+test("Interrupted payment: refused resend releases only when payee confirms unpaid", async (t) => {
+  for (const [status, wantState] of [["paid", "sent"], ["unknown", "sent"], ["unpaid", "failed"]]) {
+    const { page, stats } = await resumeSent(t, { items: { "fixture.fail-send": "1" }, payeeStatus: "unpaid" });
+    await resendButton(page).waitFor();
+    const before = stats.invoiceStatusCalls;
+    // Flip after the press-time resendCheck() call so we reach sendPayment() and test catch().
+    stats.payeeStatus = (n) => (n >= before + 2 ? status : "unpaid");
+    await resendButton(page).click();
+    await page.waitForFunction((id) => !window.proofdesk.state.resending.has(id), resumedOffer);
+    const rec = await resumedRecord(page);
+    assert.equal(rec.state, wantState, status);
+    if (wantState === "sent") {
+      assert.equal(await page.getByRole("link", { name: "Get a fresh offer" }).count(), 0);
+      await recheckButton(page).waitFor();
+      assert.match(await progressText(page), /could not be confirmed as unpaid/i);
+    } else {
+      await page.getByRole("link", { name: "Get a fresh offer" }).waitFor();
+    }
+  }
+});
+
+test("Interrupted payment: follow polls payee status at most once per 5 s, while press-time resend asks fresh", async (t) => {
+  const { page, stats } = await resumeSent(t, { payeeStatus: "unpaid" });
+  await resendButton(page).waitFor();
+  const firstAt = performance.now();
+  assert.equal(stats.invoiceStatusCalls, 1);
+  assert.equal(stats.invoiceStatusQueries[0], "");
+  await page.waitForTimeout(1800);
+  assert.equal(stats.invoiceStatusCalls, 1, "follow() polled payee status more than once within 5 s");
+  while (stats.invoiceStatusCalls < 2 && performance.now() - firstAt < 7000) {
+    await page.waitForTimeout(100);
+  }
+  const secondElapsed = performance.now() - firstAt;
+  assert.equal(stats.invoiceStatusCalls, 2);
+  assert.equal(stats.invoiceStatusQueries[1], "");
+  assert.ok(secondElapsed >= 4800, `second payee poll arrived after ${Math.round(secondElapsed)} ms`);
+
+  // Right after the second poll cached "unpaid", press-time resend() must still ask fresh.
+  stats.payeeStatus = "paid";
+  await resendButton(page).click();
+  await page.waitForFunction((id) => !window.proofdesk.state.resending.has(id), resumedOffer);
+  assert.equal(stats.invoiceStatusCalls, 3);
+  assert.equal(stats.invoiceStatusQueries[2], "?fresh=1");
+  assert.equal(await sentCount(page), 0);
+  assert.equal((await resumedRecord(page)).state, "sent");
+});
+
+test("Interrupted payment: resends >= 1 never offers resend again even across reload", async (t) => {
+  const { page } = await resumeSent(t, { record: { resends: 1 } });
+  await settledOn(page, "missing");
+  assert.equal(await resendButton(page).count(), 0);
+  await recheckButton(page).waitFor();
+  assert.match(await progressText(page), /already been sent again once/i);
+  assert.equal(await sentCount(page), 0);
+  await page.reload();
+  await settledOn(page, "missing");
+  assert.equal(await resendButton(page).count(), 0);
+  await recheckButton(page).waitFor();
+  assert.equal(await sentCount(page), 0);
+});
+
+test("Interrupted payment: feeCap saved at begin() is reused on resend, and missing feeCap blocks resend", async (t) => {
+  const f = await fixture(t);
+  const { page } = f;
+  await page.goto(app + "#/c/chrono-1705");
+  await review(page);
+  await page.evaluate(() => localStorage.setItem("fixture.lookup", "Inflight"));
+  await buy(page);
+  await page.waitForFunction((id) => window.proofdesk.state.lastProbe.get(id)?.seen === "Inflight", resumedOffer);
+  const saved = await resumedRecord(page);
+  assert.equal(saved.feeCap, "500000");
+
+  // Simulate lost payment after reload while hubFeePpm rises; resend must reuse saved feeCap.
+  await page.evaluate((H) => {
+    localStorage.removeItem("fixture.lookup");
+    localStorage.removeItem("fixture.payment." + H);
+    localStorage.setItem("fixture.balance", "1000000000");
+  }, saved.payment_hash);
+  await page.reload();
+  await page.evaluate(() => { window.proofdesk.state.cfg.hubFeePpm = 50000; });
+  await resendButton(page).waitFor();
+  await resendButton(page).click();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("fixture.last-max-fee")), "500000");
+
+  // Legacy record without feeCap must not offer resend.
+  const noCap = await resumeSent(t, { record: { feeCap: null } });
+  await settledOn(noCap.page, "missing");
+  assert.equal(await resendButton(noCap.page).count(), 0);
+  await recheckButton(noCap.page).waitFor();
+  assert.match(await progressText(noCap.page), /no recorded fee cap/i);
+  assert.equal(await sentCount(noCap.page), 0);
+});
+
 test("6. The static verifier accepts genuine public files and rejects altered or mismatched files", async (t) => {
   const { page } = await fixture(t);
   const requested = [];
@@ -1107,6 +1520,7 @@ async function openReportFixture(t, program) {
     if (a === "offers") {
       if (b === "next") return json({ offer, decoy_invoice: "different" });
       if (b === offerId && c === "settled") return json({ fix });
+      if (b === offerId && c === "invoice-status") return json({ status: "unpaid" });
       if (b === offerId) return json(offer);
     }
     return json({ error: "unconfigured fixture" }, 404);
