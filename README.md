@@ -4,6 +4,21 @@
 
 A maintainer signs a rule and sets a bounty. The browser checks that the proof and invoice match the sealed offer. If the maintainer buys it, Fiber settlement supplies the value that opens the report with the maintainer’s key.
 
+## For judges
+
+The two-minute path, on CKB testnet:
+
+1. Open [the hosted site](https://proofdesk.gudman.xyz/) and choose **Open the sealed Molecule report**.
+2. Read the signed rule, then let the browser check the proof and the invoice. Checking needs no payment.
+3. Set up the payment channel, then pay 1 test CKB.
+4. The report opens and replays the input on the old revision.
+
+Where Fiber is used: the work desk runs a Fiber node in the browser tab. The payment goes from that node through the Proofdesk hub to the researcher's node, and the payment secret is the key that opens the sealed report.
+
+What is mocked: testnet only. The operator funds the channel handed to the buyer. The stock reports share a demo maintainer key and use proofs made in advance. The demo server and prover see inputs sent through the desk.
+
+The code is provided privately on request.
+
 ## Site entry points
 
 The public landing page at `/` explains proof before payment and verifies only the included public example. It does not initialize the app or its Fiber node. Open `/app` for the work desk. Older `/#/...` bookmarks forward to the same route at `/app#/...`.
@@ -51,9 +66,21 @@ Chrome and Python 3. From the repository root:
 node --test deploy/rehearsal.test.mjs deploy/notices.test.mjs
 ```
 
+### Hosted check, 16 December 2026
+
+The hosted gate ran on commit `a6789f3` against the testnet site: 20 of 20 read sessions and 3 of 3 purchases passed.
+
+| Purchase | First screen | Offer checks |
+| --- | --- | --- |
+| Desktop | 1,158 ms | 4,163 ms |
+| Phone | 1,480 ms | 5,275 ms |
+| Throttled phone | 2,382 ms | 37,427 ms |
+
+The interrupted payment test failed twice on 16 December: the payment was left in flight after the tab was reopened. A fix is built but unproven live.
+
 ### Historical local verification baseline
 
-These checks ran on 15 December 2026 in a separate Windows checkout based on `1e23546` with the website and gate changes applied. The [release gate](deploy/gate.md) used the browser verifier, a signed sample, an ordinary timestamp and local payment stand-ins. Hosted purchases and interruption recovery remain unmeasured on this build.
+These checks ran on 15 December 2026 in a separate Windows checkout based on `1e23546` with the website and gate changes applied. The [release gate](deploy/gate.md) used the browser verifier, a signed sample, an ordinary timestamp and local payment stand-ins. Hosted results are in the section above.
 
 | Check | Result |
 | --- | --- |
