@@ -60,7 +60,8 @@ retains the purchase record, reloading resumes the status check without resendin
 Created, Inflight and failed status lookups are never resent. A sent payment the node has no
 record of may be sent again at most once (`resends` capped at 1), on a press, with the same
 invoice and saved fee cap, only when the single hub channel it was paid from is connected
-and ready again in this page, carries no offered or received TLC balance or pending TLCs,
+and ready again in this page, carries no offered or received TLC balance and no pending TLCs
+when that field is present,
 still has the balance saved before paying, and the server's payee check reports the invoice
 as unpaid. An expired invoice or refused resend is closed only when the payee check also
 reports unpaid; otherwise the offer stays pending.
@@ -70,11 +71,20 @@ After the reopened channel has been ready for 120 s with the payment still stuck
 channel still offering a TLC, the page offers "Start over with a fresh offer" only while the
 server reports the hub sees nothing in flight on that channel on two separate checks at least
 3 s apart (`GET /api/offers/<id>/hub-status?channel=<id>`: `idle`, `busy` or `unknown`, never
-`idle` on doubt) and the payee check reports unpaid. The press asks the hub, the payee and the
-hub again. The record becomes `abandoned` (never resent, resumed or followed) and the challenge
-is released. The fresh offer is paid over the same channel, which still holds the stuck TLC;
-that path is unproven on the live network until the gate's interrupted run passes with it. The
-stuck attempt stays in that browser and could in theory still complete later.
+`idle` on doubt) and the payee check reports unpaid. An `idle` answer requires offered and
+received TLC balances of zero and, when the field is present, no `pending_tlcs` entries; a
+missing field is not treated as busy. Each fresh check asks the hub on its own. A stuck episode
+ends, and its earlier hub answers are discarded, when the node's payment status changes or the
+payment stops looking stuck, or a local check fails. The press asks the hub, the payee and the
+hub again. After the second hub answer it re-probes the node's payment and re-reads its one
+channel; if the node reports Success or Failed, or the channel is not the same ready channel
+with the saved balance and an offered TLC, nothing is abandoned and the normal follow or
+success path continues. Otherwise the record becomes `abandoned` (never resent, resumed or
+followed) and the challenge is released. The fresh offer is paid over the same channel, which
+still holds the stuck TLC; that path is unproven on the live network until the gate's
+interrupted run passes with it. The stuck attempt stays in that browser and could in theory
+still complete later; if it ever did, you would have paid for two offers and could not open
+the first report from this browser.
 Record a successful payment even if the opening value cannot be verified. Check
 sha256(preimage) == H, the maintainer key and the tag before decrypting. Compare the
 revealed input on the old and fixed revisions. The offline kit includes the plaintext

@@ -140,9 +140,10 @@ export const CHANNEL_ID = /^0x[0-9a-f]{64}$/;
 const QUANTITY = /^0x[0-9a-f]+$/i;
 
 // What the hub's own list_channels says about one buyer channel. "idle" only when exactly that
-// channel is listed, ChannelReady, with zero offered and received TLC balances and no pending
-// TLCs; "busy" when it is listed with any of those non-zero; "unknown" for everything else,
-// including a missing or malformed field. Never "idle" on doubt.
+// channel is listed, ChannelReady, with zero offered and received TLC balances and, when the
+// field is present, no pending TLCs; "busy" when it is listed with any of those non-zero;
+// "unknown" for everything else, including a missing or malformed quantity or a malformed
+// pending_tlcs field. A missing pending_tlcs is not required for idle. Never "idle" on doubt.
 export function classifyHubChannel(result, channelId) {
   if (!result || typeof result !== "object" || !Array.isArray(result.channels)) return "unknown";
   const found = result.channels.filter((c) => c && typeof c === "object" && typeof c.channel_id === "string" && c.channel_id.toLowerCase() === channelId);
@@ -164,9 +165,10 @@ export class HubChannelStatus {
     this.inflight = new Map();
   }
 
-  // `fresh` skips the cached answer only; a hub call already in flight is shared.
+  // `fresh` starts its own hub call; plain calls share one already in flight.
   async check(channelId, { fresh = false } = {}) {
-    const hit = fresh ? null : this.cache.get(channelId);
+    if (fresh) return this.ask(channelId);
+    const hit = this.cache.get(channelId);
     if (hit && this.now() - hit.at < this.ttlMs) return hit.value;
     if (this.inflight.has(channelId)) return this.inflight.get(channelId);
     const p = this.ask(channelId).finally(() => this.inflight.delete(channelId));

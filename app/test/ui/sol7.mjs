@@ -1656,6 +1656,112 @@ for (const [name, flip] of [
   });
 }
 
+test("Stuck payment: Fiber Success after the second hub answer abandons nothing and opens the report", async (t) => {
+  const { page, stats, H, k } = await stuckPage(t);
+  await pastExitRule(page);
+  await exitButton(page).waitFor();
+  let release;
+  let asked;
+  const second = new Promise((resolve) => { asked = resolve; });
+  const held = new Promise((resolve) => { release = () => resolve("idle"); });
+  let freshHub = 0;
+  stats.hubStatus = (_n, fresh) => {
+    if (!fresh) return "idle";
+    freshHub++;
+    if (freshHub === 2) {
+      asked();
+      return held;
+    }
+    return "idle";
+  };
+  await exitButton(page).click();
+  await second;
+  await page.evaluate(({ H, k }) => {
+    localStorage.removeItem("fixture.lookup");
+    localStorage.setItem("fixture.payment." + H, JSON.stringify({ status: "Success", payment_preimage: k, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" }));
+  }, { H, k });
+  release();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  await page.waitForFunction(() => window.proofdesk.state.abandoning.size === 0);
+  const rec = await resumedRecord(page);
+  assert.equal(rec.state, "settled");
+  assert.equal(rec.abandoned_at, undefined);
+  assert.equal(await sentCount(page), 0);
+});
+
+test("Stuck payment: an offered TLC that clears after the second hub answer abandons nothing", async (t) => {
+  const { page, stats } = await stuckPage(t);
+  await pastExitRule(page);
+  await exitButton(page).waitFor();
+  let release;
+  let asked;
+  const second = new Promise((resolve) => { asked = resolve; });
+  const held = new Promise((resolve) => { release = () => resolve("idle"); });
+  let freshHub = 0;
+  stats.hubStatus = (_n, fresh) => {
+    if (!fresh) return "idle";
+    freshHub++;
+    if (freshHub === 2) {
+      asked();
+      return held;
+    }
+    return "idle";
+  };
+  await exitButton(page).click();
+  await second;
+  await page.evaluate(() => localStorage.setItem("fixture.offered", "0x0"));
+  release();
+  await page.waitForFunction(() => window.proofdesk.state.abandoning.size === 0);
+  await page.waitForTimeout(500);
+  const rec = await resumedRecord(page);
+  assert.equal(rec.state, "sent");
+  assert.equal(rec.abandoned_at, undefined);
+  assert.equal(new URL(page.url()).hash, `#/o/chrono-1705/${resumedOffer}`);
+  assert.equal(await sentCount(page), 0);
+});
+
+test("Stuck payment: a failed local check clears the idle hub run so a later single idle answer does not count as two", async (t) => {
+  const { page, stats } = await stuckPage(t);
+  await pastExitRule(page);
+  await exitButton(page).waitFor();
+  await page.evaluate(() => localStorage.setItem("fixture.hub-connected", "0"));
+  await page.clock.fastForward(6000);
+  await page.waitForTimeout(800);
+  assert.equal(await exitButton(page).count(), 0, "the start-over stayed after a failed local check");
+  await page.clock.fastForward(240000);
+  await page.waitForTimeout(500);
+  const before = stats.hubStatusCalls;
+  await page.evaluate(() => localStorage.removeItem("fixture.hub-connected"));
+  await page.clock.fastForward(6000);
+  await page.waitForTimeout(800);
+  assert.equal(stats.hubStatusCalls, before + 1, "expected a single hub answer after the gap");
+  assert.equal(await exitButton(page).count(), 0, "one idle answer after the gap counted as two");
+  await page.clock.fastForward(6000);
+  await page.waitForTimeout(800);
+  await exitButton(page).waitFor();
+  assert.ok(stats.hubStatusCalls >= before + 2);
+});
+
+test("Stuck payment: a slow fresh hub answer during one start-over press still abandons and shows a fresh offer", async (t) => {
+  const { page, stats } = await stuckPage(t);
+  await pastExitRule(page);
+  await exitButton(page).waitFor();
+  stats.hubStatus = async (_n, fresh) => {
+    if (!fresh) return "idle";
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    return "idle";
+  };
+  stats.next = 1;
+  await exitButton(page).click();
+  await page.waitForURL((url) => url.hash === "#/c/chrono-1705", { timeout: 10000 });
+  await review(page);
+  assert.ok(await page.locator(".doc-head").filter({ hasText: "offer chrono-1705-1" }).isVisible(), "the fresh offer is not a different offer");
+  const rec = await resumedRecord(page);
+  assert.equal(rec.state, "abandoned");
+  assert.ok(Date.parse(rec.abandoned_at) > 0);
+  assert.equal(await sentCount(page), 0);
+});
+
 test("6. The static verifier accepts genuine public files and rejects altered or mismatched files", async (t) => {
   const { page } = await fixture(t);
   const requested = [];

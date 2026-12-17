@@ -264,7 +264,8 @@ const CHAN = "0x" + "44".repeat(32);
 const hubChan = (extra = {}) => ({ channel_id: CHAN, state: { state_name: "ChannelReady" }, offered_tlc_balance: "0x0", received_tlc_balance: "0x0", ...extra });
 
 test("classifyHubChannel is idle only for that exact ready channel with nothing in flight", () => {
-  assert.equal(classifyHubChannel({ channels: [hubChan()] }, CHAN), "idle");
+  assert.equal(classifyHubChannel({ channels: [hubChan()] }, CHAN), "idle", "a missing pending_tlcs field does not block idle");
+  assert.equal(classifyHubChannel({ channels: [hubChan({ pending_tlcs: undefined })] }, CHAN), "idle", "an undefined pending_tlcs field does not block idle");
   assert.equal(classifyHubChannel({ channels: [hubChan({ pending_tlcs: [] })] }, CHAN), "idle");
   assert.equal(classifyHubChannel({ channels: [hubChan({ channel_id: CHAN.toUpperCase().replace("0X", "0x") })] }, CHAN), "idle");
   assert.equal(classifyHubChannel({ channels: [hubChan({ channel_id: "0x" + "45".repeat(32), offered_tlc_balance: "0x1" }), hubChan()] }, CHAN), "idle", "other channels do not matter");
@@ -302,7 +303,7 @@ test("classifyHubChannel is idle only for that exact ready channel with nothing 
   }
 });
 
-test("HubChannelStatus maps errors and timeouts to unknown, caches only idle or busy for at most 2 s, and fresh bypasses", async () => {
+test("HubChannelStatus maps errors and timeouts to unknown, caches only idle or busy for at most 2 s, and fresh asks on its own", async () => {
   let now = 1000;
   let calls = 0;
   let reply = async () => ({ channels: [hubChan()] });
@@ -340,18 +341,20 @@ test("HubChannelStatus maps errors and timeouts to unknown, caches only idle or 
   assert.equal(a.status, "idle");
   assert.equal(b.status, "idle");
   assert.equal(calls, before + 2);
-  // Fresh skips the cached answer but shares a hub call already in flight.
+  // Fresh calls each ask the hub on their own; a plain call still shares its own call.
   let finish;
   now += 2100;
-  reply = () => new Promise((resolve) => { finish = () => resolve({ channels: [hubChan({ received_tlc_balance: "0x2" })] }); });
+  const held = new Promise((resolve) => { finish = () => resolve({ channels: [hubChan({ received_tlc_balance: "0x2" })] }); });
+  reply = () => held;
   const pending = [checker.check(CHAN, { fresh: true }), checker.check(CHAN, { fresh: true }), checker.check(CHAN)];
   await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, before + 5, "two fresh calls and one plain call made three separate hub calls");
   finish();
   assert.deepEqual((await Promise.all(pending)).map((r) => r.status), ["busy", "busy", "busy"]);
-  assert.equal(calls, before + 3);
+  assert.equal(calls, before + 5);
   reply = async () => ({ channels: [hubChan()] });
   assert.equal((await checker.check(CHAN, { fresh: true })).status, "idle", "a later fresh call asks the hub again");
-  assert.equal(calls, before + 4);
+  assert.equal(calls, before + 6);
 });
 
 test("GET /api/offers/:id/hub-status validates its input, maps the hub's answer, bypasses the cache with fresh=1 and rate limits", async () => {

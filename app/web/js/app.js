@@ -1176,6 +1176,10 @@ async function hubChannelStatus(offerId, channelId, { fresh = false } = {}) {
 // payee check "unpaid". Returns { verdict: "ready" | "confirming" | "unconfirmed", hub, payee },
 // or null when a local check fails.
 async function exitCheck(rec, p, { fresh = false } = {}) {
+  const fail = () => {
+    state.hubIdleRun.delete(rec.offer_id);
+    return null;
+  };
   const node = state.node;
   const before = rpcQuantity(rec.buyer_channel?.balance);
   const channelId = rec.buyer_channel?.id;
@@ -1183,17 +1187,19 @@ async function exitCheck(rec, p, { fresh = false } = {}) {
   if (!node || state.scratch || state.funding || !state.usable || before == null || rec.state !== "sent" ||
       (rec.resends ?? 0) !== 0 || state.resending.has(rec.offer_id) || state.resent.has(rec.offer_id) ||
       typeof channelId !== "string" || !/^0x[0-9a-f]{64}$/.test(channelId) ||
-      !(status === "Created" || status === "Inflight" || p.known === "missing")) return null;
-  if (!(await node.hubConnected().catch(() => false))) return null;
+      !(status === "Created" || status === "Inflight" || p.known === "missing")) return fail();
+  if (!(await node.hubConnected().catch(() => false))) return fail();
   const channels = await node.hubChannels().catch(() => null);
   const c = Array.isArray(channels) && channels.length === 1 ? channels[0] : null;
   if (c?.channel_id !== channelId || c.state?.state_name !== "ChannelReady" || c.enabled !== true ||
-      rpcQuantity(c.local_balance) !== before) return null;
-  if (!(rpcQuantity(c.offered_tlc_balance) > 0n)) return null;
+      rpcQuantity(c.local_balance) !== before) return fail();
+  if (!(rpcQuantity(c.offered_tlc_balance) > 0n)) return fail();
   const hub = await hubChannelStatus(rec.offer_id, channelId, { fresh });
   const payee = hub === "idle" ? await payeeInvoiceStatus(rec.offer_id, { fresh }) : null;
-  if (node !== state.node || state.funding || !state.usable) return null;
+  if (node !== state.node || state.funding || !state.usable) return fail();
   const run = state.hubIdleRun.get(rec.offer_id);
+  if (hub === "idle" && (!run || run.channel !== channelId || !Number.isFinite(run.first) ||
+      !Number.isFinite(run.last) || run.last < run.first)) state.hubIdleRun.delete(rec.offer_id);
   const steady = hub === "idle" && run?.channel === channelId && run.last - run.first >= HUB_IDLE_SPAN_MS;
   return { verdict: hub !== "idle" || payee !== "unpaid" ? "unconfirmed" : steady ? "ready" : "confirming", hub, payee };
 }
@@ -1224,6 +1230,24 @@ async function startOver(ctx, token, event) {
     if (check?.verdict === "ready" && unchanged()) {
       const hub = await hubChannelStatus(id, rec.buyer_channel.id, { fresh: true });
       if (hub !== "idle") check = { ...check, verdict: "unconfirmed", hub };
+    }
+    if (check?.verdict === "ready") {
+      // After the second hub answer, the node's payment and channel must still show the same
+      // stuck payment before anything is written. A Success or Failed answer, an unreadable
+      // lookup, or any other channel state leaves the record alone for follow().
+      const later = await probe(rec.payment_hash);
+      state.lastProbe.set(id, seenOf(later));
+      const stillStuck = later.known === "missing" || (later.known === "found" &&
+        (later.payment?.status === "Created" || later.payment?.status === "Inflight"));
+      const before = rpcQuantity(rec.buyer_channel?.balance);
+      const channels = stillStuck ? await node.hubChannels().catch(() => null) : null;
+      const c = Array.isArray(channels) && channels.length === 1 ? channels[0] : null;
+      if (!stillStuck || !unchanged() || state.funding || state.scratch || !state.usable || before == null ||
+          c?.channel_id !== rec.buyer_channel.id || c.state?.state_name !== "ChannelReady" || c.enabled !== true ||
+          rpcQuantity(c.local_balance) !== before || !(rpcQuantity(c.offered_tlc_balance) > 0n)) {
+        state.hubIdleRun.delete(id);
+        return;
+      }
     }
     if (check) state.exitVerdict.set(id, check);
     else state.exitVerdict.delete(id);
@@ -1548,7 +1572,10 @@ async function follow(offerId, onChange, { reconcile = false, ctx, token, resume
           const saved = Array.isArray(channels) ? channels.find((c) => c?.channel_id === rec.buyer_channel?.id) : null;
           if (!(rpcQuantity(saved?.offered_tlc_balance) > 0n)) stuckSeen = null;
         }
-        if (stuckSeen !== (stuck?.seen ?? null)) stuck = stuckSeen ? { seen: stuckSeen, since: performance.now() } : null;
+        if (stuckSeen !== (stuck?.seen ?? null)) {
+          stuck = stuckSeen ? { seen: stuckSeen, since: performance.now() } : null;
+          if (!state.abandoning.has(offerId)) state.hubIdleRun.delete(offerId);
+        }
         const readyAt = timings.channelReady;
         let exit = null;
         if (stuck && readyAt != null && performance.now() - Math.max(stuck.since, readyAt) >= STUCK_EXIT_AFTER_MS) {

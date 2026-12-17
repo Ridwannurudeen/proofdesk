@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { gateTargets, inFlight, judgeRecovery, runSpendStage, setAsideNotFoundLogs, setAsideReadinessLogs, summary } from "../e2e/gate-journey.mjs";
+import { gateTargets, inFlight, judgeRecovery, recoveryLeft, runSpendStage, setAsideNotFoundLogs, setAsideReadinessLogs, summary } from "../e2e/gate-journey.mjs";
 
 const online = { researcherOnline: true };
+const released = "stuck payment released after hub confirmation";
 
 function gate(env) {
   const before = { poolAvailable: 3, offersOpen: 3 };
@@ -77,6 +78,29 @@ test("a resent or Fiber-failed recovery passes; released without Fiber failure o
 const seen = (extra = {}) => ({ sends: 0, resends: 0, recordResends: 0, resendPressed: false, handoffRequests: 0, opened: false, samePayment: true,
   state: "sent", messages: ["Payment sent. Waiting for the payment to settle."], failVerdict: false, buyable: false, notFound: false, last: null, ...extra });
 const sample = (status, offered) => ({ payment: { status, error: null }, channels: [{ state: "ChannelReady", enabled: true, local: "0x1", offered, received: "0x0" }] });
+const oldInvoicePoll = (status = () => "unpaid") => ({ spanMs: 45000,
+  checks: Array.from({ length: 10 }, (_, i) => ({ at: i * 5000, status: status(i) })) });
+const freshBought = (extra = {}) => ({ bought: true, error: null, sends: 1, freshState: "settled", otherHash: true,
+  oldState: "abandoned", channelReady: true, sameChannel: true, oldHash: "old-hash", freshHash: "fresh-hash",
+  oldInvoicePoll: oldInvoicePoll(), ...extra });
+
+test("the recovery budget runs from the reopened channel's ready time, not the reopen", () => {
+  const reopenedAt = 1000000;
+  assert.equal(recoveryLeft({ at: 5000, pageMs: 5000, channelReadyMs: null }, reopenedAt, reopenedAt + 5000), 295000);
+  // Slow readiness at page 40 s does not consume the 120 s wait or the steps after it.
+  const ready = { at: 150000, pageMs: 150000, channelReadyMs: 40000 };
+  assert.equal(recoveryLeft(ready, reopenedAt, reopenedAt + 40000), 300000);
+  assert.equal(recoveryLeft(ready, reopenedAt, reopenedAt + 150000), 190000);
+  // The 120 s wait, the next 5 s sample, the press and 60 s to load the fresh offer still fit.
+  assert.equal(recoveryLeft(ready, reopenedAt, reopenedAt + 40000 + 120000 + 5000 + 60000), 115000);
+  assert.equal(recoveryLeft(ready, reopenedAt, reopenedAt + 40000 + 300000), 0);
+  assert.equal(recoveryLeft(ready, reopenedAt, reopenedAt + 40000 + 310000), -10000);
+  // A later sample whose page read failed keeps the latest channel-ready mark ever seen.
+  assert.equal(recoveryLeft({ at: 160000, error: "page closed" }, reopenedAt, reopenedAt + 160000, 40000), 180000);
+  assert.equal(recoveryLeft({ at: 160000, pageMs: 160000, channelReadyMs: null }, reopenedAt, reopenedAt + 160000, 40000), 180000);
+  // A later ready mark moves the budget start forward, never back.
+  assert.equal(recoveryLeft({ at: 150000, pageMs: 150000, channelReadyMs: 50000 }, reopenedAt, reopenedAt + 150000, 40000), 200000);
+});
 
 test("recovery passes when the report opens, after at most one pressed resend, or on a Fiber Failed verdict", () => {
   assert.equal(judgeRecovery(seen({ opened: true, state: "settled" })), "settled and opened");
@@ -127,6 +151,18 @@ test("an interrupted run needs spend approval and still checks stock", async () 
   const report = gate({ GATE_SPEND: "1", GATE_INTERRUPT: "1" });
   report.afterRead.poolAvailable = 0;
   await assert.rejects(runSpendStage(report, online, assert.fail), /insufficient stock/);
+  const oneOffer = gate({ GATE_SPEND: "1", GATE_INTERRUPT: "1" });
+  oneOffer.afterRead.offersOpen = 1;
+  let ran = false;
+  await assert.rejects(runSpendStage(oneOffer, online, async () => { ran = true; }), /insufficient stock/);
+  assert.equal(ran, false, "the run callback was called with only one open stock offer");
+  const twoOffers = gate({ GATE_SPEND: "1", GATE_INTERRUPT: "1" });
+  twoOffers.afterRead.offersOpen = 2;
+  await runSpendStage(twoOffers, online, async (result) => {
+    result.verdict = released;
+  });
+  assert.equal(twoOffers.interruption.verdict, released);
+  assert.equal(summary(twoOffers).interruptionsPassed, 1);
 });
 
 // Console lines of one failed readiness dry run, as the live gate recorded them.
@@ -200,22 +236,42 @@ test("not-found set-aside rejects non-interrupted rows, pre-reopen lines, other 
 });
 
 // A stuck payment set aside on the start-over press, as interrupted() collects it.
-const released = "stuck payment released after hub confirmation";
 const stuckExit = (extra = {}) => seen({
   exitShown: { at: 170000, readyAt: 46473, verdict: { verdict: "ready", hub: "idle", payee: "unpaid" } },
-  exitPressed: true, state: "abandoned", pressAnswers: { hub: "idle", payee: "unpaid" }, serverUnpaid: true, freshOffer: true,
+  exitPressed: true, presses: [{ press: 1, outcome: "ready" }],
+  state: "abandoned", pressAnswers: { hub: "idle", payee: "unpaid" }, serverUnpaid: true, freshOffer: true,
   handoffsAfterExit: 0, last: sample("Inflight", "0x5fd8220"),
-  fresh: { bought: true, error: null, sends: 1, freshState: "settled", otherHash: true, oldState: "abandoned", channelReady: true }, ...extra });
+  fresh: freshBought(), ...extra });
 
 test("a stuck payment set aside after hub and payee confirmation passes once the fresh offer is bought over the same channel", async () => {
   assert.equal(judgeRecovery(stuckExit()), released);
-  assert.equal(judgeRecovery(stuckExit({ handoffsAfterExit: 1 })), released, "a claim after the press is counted separately");
+  assert.throws(() => judgeRecovery(stuckExit({ handoffsAfterExit: 1 })), /channel was claimed/);
   const report = gate({ GATE_SPEND: "1", GATE_INTERRUPT: "1" });
   await runSpendStage(report, online, async (result) => {
     result.verdict = released;
   });
   assert.deepEqual(report.interruption.errors, []);
   assert.equal(summary(report).interruptionsPassed, 1);
+});
+
+test("a start-over press may be retried once after unknown or not ready, never after busy or paid", () => {
+  const retried = (first) => ({ presses: [{ press: 1, outcome: first }, { press: 2, outcome: "ready" }] });
+  assert.equal(judgeRecovery(stuckExit(retried("unknown"))), released);
+  assert.equal(judgeRecovery(stuckExit(retried("not ready"))), released);
+  for (const [first, error] of [
+    ["busy", /pressed again after an answer was busy/],
+    ["paid", /pressed again after an answer was paid/],
+    ["ready", /pressed again after an answer that was not retryable/],
+  ]) {
+    assert.throws(() => judgeRecovery(stuckExit(retried(first))), error, first);
+  }
+  assert.throws(() => judgeRecovery(stuckExit({
+    presses: [{ press: 1, outcome: "unknown" }, { press: 2, outcome: "not ready" }, { press: 3, outcome: "ready" }],
+  })), /more than two/);
+  assert.throws(() => judgeRecovery(stuckExit({
+    presses: [{ press: 1, outcome: "unknown" }],
+  })), /did not log two fresh idle hub/);
+  assert.throws(() => judgeRecovery(stuckExit({ exitPressed: false })), /without a press/);
 });
 
 test("the start-over verdict fails without both confirmations, before 120 s, without abandon, on a second send or a claim before the press", () => {
@@ -244,8 +300,20 @@ test("the start-over verdict fails without both confirmations, before 120 s, wit
     ["fresh purchase sent twice", { fresh: { ...stuckExit().fresh, sends: 2 } }, /exactly one settled payment/],
     ["fresh purchase not settled", { fresh: { ...stuckExit().fresh, freshState: "paid" } }, /exactly one settled payment/],
     ["fresh purchase reused the old hash", { fresh: { ...stuckExit().fresh, otherHash: false } }, /exactly one settled payment/],
-    ["old record changed after the fresh purchase", { fresh: { ...stuckExit().fresh, oldState: "settled" } }, /stuck purchase changed/],
-    ["channel not ready after the fresh purchase", { fresh: { ...stuckExit().fresh, channelReady: false } }, /not ChannelReady/],
+    ["fresh purchase sent the old hash", { fresh: freshBought({ oldHash: "fresh-hash" }) }, /abandoned purchase changed or was sent again/],
+    ["fresh purchase over another channel", { fresh: freshBought({ sameChannel: false }) }, /old buyer channel/],
+    ["old record changed after the fresh purchase", { fresh: freshBought({ oldState: "settled" }) }, /abandoned purchase changed or was sent again/],
+    ["channel not ready after the fresh purchase", { fresh: freshBought({ channelReady: false }) }, /not ChannelReady/],
+    ["old invoice never polled", { fresh: freshBought({ oldInvoicePoll: null }) }, /not polled after the fresh purchase/],
+    ["old invoice paid during the poll", { fresh: freshBought({ oldInvoicePoll: oldInvoicePoll((i) => (i === 4 ? "paid" : "unpaid")) }) }, /old invoice was reported paid/],
+    ["old invoice poll error", { fresh: freshBought({ oldInvoicePoll: oldInvoicePoll((i) => (i === 2 ? "error: timed out" : "unpaid")) }) }, /could not confirm it stayed unpaid/],
+    ["old invoice poll unknown", { fresh: freshBought({ oldInvoicePoll: oldInvoicePoll((i) => (i === 5 ? "unknown" : "unpaid")) }) }, /could not confirm it stayed unpaid/],
+    ["old invoice watched too briefly", { fresh: freshBought({ oldInvoicePoll: { spanMs: 40000, checks: oldInvoicePoll().checks.slice(0, 9) } }) }, /watched unpaid for 45 s/],
+    ["old invoice polled fewer than 6 times", { fresh: freshBought({ oldInvoicePoll: { spanMs: 45000,
+      checks: oldInvoicePoll().checks.filter((_, i) => i % 2 === 0) } }) }, /fewer than 6 times/],
+    ["old invoice poll's last check too early", { fresh: freshBought({ oldInvoicePoll: { spanMs: 45000,
+      checks: oldInvoicePoll().checks.slice(0, 6) } }) }, /within 10 s of the end/],
+    ["claim after the press", { handoffsAfterExit: 1 }, /channel was claimed/],
   ]) {
     assert.throws(() => judgeRecovery(stuckExit(extra)), error, label);
   }
