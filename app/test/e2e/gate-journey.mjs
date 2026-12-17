@@ -36,13 +36,39 @@ const failed = ({ errors }) => errors.length > 0;
 const fiberRouteLog = /^(?:%cERROR%c crates\/fiber-lib\/src\/(?:fiber|rpc)\/payment\.rs:\d+%c (?:build_payment_routes failed to build route: |Failed to send payment: SendPaymentError\("Failed to build route, |Can't find payment session\b|rpc request failed error="Send payment error: Failed to build route, )|ErrorObject \{ code: ServerError\(-32000\), message: "Send payment error: Failed to build route, )/;
 
 // Set aside Fiber route-build lines logged before the Pay click, and only when the app recorded a
-// readiness dry run that failed and then succeeded. Everything else still fails the session.
+// readiness dry run that failed and then succeeded. In an interrupted row, also those the
+// reopened page logged between the reopen and the gate's first sight of its channel ready (or the
+// first press, if earlier), and only when that page's own readiness record shows a dry run that
+// failed and then succeeded. Everything else still fails the session. Runs before
+// setAsideNotFoundLogs(), whose reopen index it keeps in step.
 export function setAsideReadinessLogs(result) {
-  if (!result.readinessRetried || result.consoleBeforePay == null) return;
-  const before = result.consoleErrors.slice(0, result.consoleBeforePay);
-  result.readinessLogs = before.filter((line) => fiberRouteLog.test(line));
-  result.consoleErrors = [...before.filter((line) => !fiberRouteLog.test(line)), ...result.consoleErrors.slice(result.consoleBeforePay)];
-  result.consoleBeforePay = null;
+  const pre = Boolean(result.readinessRetried) && result.consoleBeforePay != null;
+  const from = result.consoleBeforeReopen;
+  const to = result.consoleReopenReady;
+  const reopen = result.kind === "interrupted" && result.reopenReadinessRetried === true &&
+    Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to >= from;
+  if (!pre && !reopen) return;
+  const kept = [];
+  const before = [];
+  const reopened = [];
+  let shift = 0;
+  result.consoleErrors.forEach((line, i) => {
+    const inPre = pre && i < result.consoleBeforePay;
+    const inReopen = reopen && i >= from && i < to;
+    if (!fiberRouteLog.test(line) || !(inPre || inReopen)) return kept.push(line);
+    (inPre ? before : reopened).push(line);
+    if (Number.isInteger(from) && i < from) shift++;
+  });
+  if (pre) {
+    result.readinessLogs = before;
+    result.consoleBeforePay = null;
+  }
+  if (reopen) {
+    result.reopenReadinessLogs = reopened;
+    result.consoleReopenReady = null;
+  }
+  if (Number.isInteger(from)) result.consoleBeforeReopen = from - shift;
+  result.consoleErrors = kept;
 }
 
 const fiberNotFoundLog = /^(?:%cERROR%c crates\/fiber-lib\/src\/(?:fiber|rpc)\/payment\.rs:\d+%c |ErrorObject \{ )/;
@@ -67,9 +93,13 @@ export function setAsideNotFoundLogs(result) {
 const round = (ms) => Math.round(ms * 10) / 10;
 
 // Interrupted payment outcomes. Recovered: the same payment settled and its report opened,
-// directly or after the one guarded resend, or Fiber's failure verdict released the offer.
-const recovered = new Set(["settled and opened", "resent once and opened", "failed and released"]);
-const paidBy = { "settled and opened": 1, "resent once and opened": 1, "failed and released": 0, "released without Fiber failure": 0, "unpaid and buyable": 0 };
+// directly or after the one guarded resend, Fiber's failure verdict released the offer, or a
+// payment stuck in the browser was set aside on a press after the hub and the payee confirmed it
+// had not arrived, and a fresh offer was then bought over the same channel.
+const released = "stuck payment released after hub confirmation";
+const recovered = new Set(["settled and opened", "resent once and opened", "failed and released", released]);
+const paidBy = { "settled and opened": 1, "resent once and opened": 1, "failed and released": 0, "released without Fiber failure": 0, "unpaid and buyable": 0, [released]: 1 };
+const exitRuleMs = 120000;
 
 // A sample shows a payment genuinely in flight when Fiber still has it as Created or Inflight
 // and a hub channel carries an offered TLC balance.
@@ -87,6 +117,30 @@ export function judgeRecovery(r) {
   const recordResends = r.recordResends ?? 0;
   assert.ok(Number.isInteger(recordResends) && recordResends >= 0 && recordResends <= 1, "the purchase record recorded more than one resend");
   assert.equal(r.handoffRequests, 0, "retry requested another channel after sending payment");
+  if (r.exitShown) {
+    assert.ok(r.exitShown.verdict?.hub === "idle" && r.exitShown.verdict?.payee === "unpaid",
+      "the start-over appeared without both the hub and the payee confirming");
+    assert.ok(Number.isFinite(r.exitShown.at) && Number.isFinite(r.exitShown.readyAt) && r.exitShown.at - r.exitShown.readyAt >= exitRuleMs,
+      "the start-over appeared before the channel was ready for 120 s");
+  }
+  if (r.exitPressed) {
+    assert.ok(r.exitShown, "the start-over was pressed without being recorded as shown");
+    assert.ok(!r.resendPressed && r.resends === 0 && recordResends === 0, "the stuck payment was sent again");
+    assert.equal(r.state, "abandoned", "the start-over did not mark the purchase abandoned");
+    assert.ok(r.pressAnswers?.hub === "idle" && r.pressAnswers?.payee === "unpaid",
+      "the press did not log fresh idle hub and unpaid payee answers");
+    assert.equal(r.serverUnpaid, true, "the server does not report the old offer unpaid");
+    assert.equal(r.freshOffer, true, "the page did not show a fresh offer after the start-over");
+    // The fresh offer is paid over the same channel that still holds the stuck TLC.
+    const f = r.fresh;
+    assert.ok(f?.bought, `the fresh offer could not be bought over the same channel${f?.error ? `: ${f.error}` : ""}`);
+    assert.ok(f.sends === r.sends + 1 && f.freshState === "settled" && f.otherHash === true,
+      "the fresh purchase was not exactly one settled payment for a different hash");
+    assert.equal(f.oldState, "abandoned", "the stuck purchase changed after the fresh purchase");
+    assert.equal(f.channelReady, true, "the buyer channel is not ChannelReady after the fresh purchase");
+    return released;
+  }
+  assert.notEqual(r.state, "abandoned", "the purchase was abandoned without the start-over press");
   if (r.opened) {
     assert.ok(r.samePayment && r.state === "settled", "opened report did not match the interrupted payment");
     if (r.resendPressed) return "resent once and opened";
@@ -104,19 +158,20 @@ export function judgeRecovery(r) {
 
 // The node's view of an interrupted payment, read through the page's own node: the payment's
 // status or the exact lookup error, every hub channel, and the record's saved channel balance.
-async function sampleInterruption(page, hash, since) {
+async function sampleInterruption(page, hash, since, offerId) {
   const at = Date.now() - since;
   try {
-    const sample = await page.evaluate(async (hash) => {
+    const sample = await page.evaluate(async ({ hash, id }) => {
       const { state, purchases } = window.proofdesk ?? {};
       const node = state?.node;
-      const id = location.hash.split("/").at(-1);
       const rec = purchases?.get(localStorage, id);
       const out = { pageMs: Math.round(performance.now()), record: rec?.state ?? null, usable: state?.usable ?? null,
         resendOffered: state?.resend?.has(id) ?? false,
         saved: rec?.buyer_channel ? { balance: rec.buyer_channel.balance, amount: rec.buyer_channel.amount } : null,
         nodeStartedMs: window.__pdTimings?.nodeStarted ?? null, channelReadyMs: window.__pdTimings?.channelReady ?? null,
-        payment: null, channels: null };
+        readinessRetried: Object.values(window.__pdTimings?.channelReadiness?.dryRuns ?? {})
+          .some(({ first, success }) => Boolean(first?.error) && success != null && success.at > first.at),
+        exitOffered: state?.exit?.has(id) ?? false, payment: null, channels: null };
       if (!node) return out;
       const withTimeout = (promise, label) => {
         let timer;
@@ -139,7 +194,7 @@ async function sampleInterruption(page, hash, since) {
         out.channels = String(error?.message ?? error);
       }
       return out;
-    }, hash);
+    }, { hash, id: offerId });
     if (sample.payment?.error) sample.payment.error = clean(sample.payment.error);
     if (typeof sample.channels === "string") sample.channels = clean(sample.channels);
     return { at, ...sample };
@@ -156,7 +211,8 @@ function interruptionLine(log) {
   return `recovery log: before close ${said(log.beforeClose)}, offered TLC ${offered(log.beforeClose)}; ` +
     `node started ${s(last?.nodeStartedMs)}, channel ready ${s(last?.channelReadyMs)}; ` +
     `${log.samples.length} samples over ${s(last?.at)}; last ${said(last)}, offered TLC ${offered(last)}` +
-    `${log.resendPressedAt != null ? `; resend pressed at ${s(log.resendPressedAt)}` : ""}`;
+    `${log.resendPressedAt != null ? `; resend pressed at ${s(log.resendPressedAt)}` : ""}` +
+    `${log.exitPressedAt != null ? `; start-over pressed at ${s(log.exitPressedAt)}, hub ${log.pressAnswers?.hub ?? "unlogged"}, payee ${log.pressAnswers?.payee ?? "unlogged"}` : ""}`;
 }
 
 async function json(base, pathname) {
@@ -382,7 +438,7 @@ async function pressPay(page, result) {
   await action.click();
 }
 
-async function interrupted(page, open, close, result) {
+async function interrupted(page, open, close, result, base) {
   await pressPay(page, result);
   // The app records paymentSent only after Fiber accepts the send or the
   // payment appears in a status lookup. The earlier sending mark is pre-RPC.
@@ -390,14 +446,15 @@ async function interrupted(page, open, close, result) {
   const retryUrl = page.url();
   assert.match(new URL(retryUrl).hash, /^#\/o\/(chrono-1705|molecule-117)\/[a-z\d-]+$/);
   // Read the node first, so the terminal-state snapshot below stays the last look before close.
-  const sentHash = await page.evaluate(() => window.proofdesk.purchases.get(localStorage, location.hash.split("/").at(-1))?.payment_hash);
-  const log = result.interruptionLog = { beforeClose: await sampleInterruption(page, sentHash, Date.now()), samples: [] };
-  const { paymentHash, ...interruption } = await page.evaluate(() => {
+  const offerId = new URL(retryUrl).hash.split("/").at(-1);
+  const sentHash = await page.evaluate((id) => window.proofdesk.purchases.get(localStorage, id)?.payment_hash, offerId);
+  const log = result.interruptionLog = { beforeClose: await sampleInterruption(page, sentHash, Date.now(), offerId), samples: [] };
+  const { paymentHash, buyerChannel, ...interruption } = await page.evaluate(() => {
     const id = location.hash.split("/").at(-1);
     const record = window.proofdesk.purchases.get(localStorage, id);
     const timing = window.__pdTimings;
     return {
-      state: record?.state, paymentHash: record?.payment_hash,
+      state: record?.state, paymentHash: record?.payment_hash, buyerChannel: record?.buyer_channel?.id ?? null,
       sends: performance.getEntriesByName("proofdesk-sendingPayment").length,
       funded: localStorage.getItem("proofdesk.keys") !== null,
       sendingMs: timing.sendingPayment, sentMs: timing.paymentSent ?? null,
@@ -420,6 +477,13 @@ async function interrupted(page, open, close, result) {
     window.__gatePaymentMessages = [];
     const seen = new Set();
     new MutationObserver(() => {
+      // When the start-over first appears: page time, channel-ready time and the answers it rests on.
+      const exit = [...document.querySelectorAll("main .pay button")].find((b) => !b.hidden && b.textContent === "Start over with a fresh offer");
+      if (exit && !window.__gateExitShown) {
+        const verdict = window.proofdesk?.state?.exitVerdict?.get(location.hash.split("/").at(-1));
+        window.__gateExitShown = { at: performance.now(), readyAt: window.__pdTimings?.channelReady ?? null,
+          verdict: verdict ? { verdict: verdict.verdict, hub: verdict.hub, payee: verdict.payee } : null };
+      }
       for (const element of document.querySelectorAll("main .pay [role=status], main > .verdict")) {
         const words = element.textContent.trim();
         if (words && !seen.has(words)) {
@@ -427,10 +491,19 @@ async function interrupted(page, open, close, result) {
           window.__gatePaymentMessages.push(words);
         }
       }
-    }).observe(document, { childList: true, subtree: true, characterData: true });
+    }).observe(document, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["hidden"] });
   });
   // Reopen the original report URL to retry recovery, never a different invoice.
   // The product resumes status queries automatically from the saved intent.
+  // The fresh hub and payee answers a start-over press asks for, as the page received them.
+  const answers = [];
+  let pressedWall = null;
+  resumed.on("response", (response) => {
+    const url = new URL(response.url());
+    const kind = { "hub-status": "hub", "invoice-status": "payee" }[/^\/api\/offers\/([^/]+)\/(hub-status|invoice-status)$/.exec(url.pathname)?.[2]];
+    if (!kind || !url.pathname.includes(`/${offerId}/`) || url.searchParams.get("fresh") !== "1" || pressedWall == null) return;
+    answers.push(response.json().then((body) => ({ kind, status: body?.status ?? null }), () => ({ kind, status: null })));
+  });
   const reopenedAt = Date.now();
   await navigate(resumed, retryUrl);
   const opened = resumed.getByRole("heading", { name: "Report opened", exact: true });
@@ -438,44 +511,116 @@ async function interrupted(page, open, close, result) {
   const pay = resumed.getByRole("button", { name: payName });
   const resend = resumed.getByRole("button", { name: "Send the payment again", exact: true });
   const retry = resumed.getByRole("button", { name: /^(Check payment status|Try opening again)$/ });
+  const exit = resumed.getByRole("button", { name: "Start over with a fresh offer", exact: true });
   const outcome = opened.or(terminal).or(pay);
   let resendPressed = false;
+  let exitPressed = false;
+  let handoffsAtPress = null;
+  // The reopened page's readiness lines end at the gate's first sight of its channel ready, or
+  // at the first press if that comes earlier.
+  const readinessEnds = (retried) => {
+    if (result.consoleReopenReady != null) return;
+    result.consoleReopenReady = result.consoleErrors.length;
+    result.reopenReadinessRetried = retried === true;
+  };
   try {
     // Sample every 5 s until an outcome or the budget. A payment still in flight is waited
-    // for; the guarded resend is pressed at most once; a retry button is pressed once.
+    // for; the guarded resend is pressed at most once; the start-over, which the app shows only
+    // after 120 s of readiness, is pressed at most once; a retry button is pressed once.
     for (;;) {
-      const sample = await sampleInterruption(resumed, paymentHash, reopenedAt);
+      const sample = await sampleInterruption(resumed, paymentHash, reopenedAt, offerId);
       log.samples.push(sample);
+      if (sample.channelReadyMs != null) readinessEnds(sample.readinessRetried);
       if (await outcome.first().isVisible()) break;
       const left = recoveryBudget - (Date.now() - reopenedAt);
       if (left <= 0) break;
-      if (!resendPressed && await resend.isVisible()) {
+      if (!resendPressed && !exitPressed && await resend.isVisible()) {
+        readinessEnds(sample.readinessRetried);
         resendPressed = true;
         log.resendPressedAt = Date.now() - reopenedAt;
         await resend.click();
+        continue;
+      }
+      if (!exitPressed && !resendPressed && await exit.isVisible()) {
+        readinessEnds(sample.readinessRetried);
+        exitPressed = true;
+        handoffsAtPress = result.handoffRequests;
+        pressedWall = Date.now();
+        log.exitPressedAt = pressedWall - reopenedAt;
+        await exit.click();
         continue;
       }
       if (result.retriedWith == null && await retry.isVisible()) {
         result.retriedWith = await retry.textContent();
         await retry.click();
       }
-      await outcome.or(resendPressed ? outcome : resend).first().waitFor({ timeout: Math.min(sampleEvery, left) }).catch(() => {});
+      const wake = [outcome, ...(resendPressed || exitPressed ? [] : [resend, exit])].reduce((a, b) => a.or(b));
+      await wake.first().waitFor({ timeout: Math.min(sampleEvery, left) }).catch(() => {});
     }
     if (await opened.isVisible()) await verifyOpened(resumed);
   } finally {
-    result.recovery = await resumed.evaluate((expectedHash) => {
-      const rec = window.proofdesk?.purchases.get(localStorage, location.hash.split("/").at(-1));
+    result.recovery = await resumed.evaluate(({ expectedHash, id }) => {
+      const rec = window.proofdesk?.purchases.get(localStorage, id);
       return {
         messages: window.__gatePaymentMessages,
         state: rec?.state ?? null, samePayment: rec?.payment_hash === expectedHash,
         recordResends: rec?.resends ?? 0,
+        exitShown: window.__gateExitShown ?? null,
         sends: performance.getEntriesByName("proofdesk-sendingPayment").length,
         resends: performance.getEntriesByName("proofdesk-resendingPayment").length,
       };
-    }, paymentHash);
+    }, { expectedHash: paymentHash, id: offerId });
     result.recovery.messages = result.recovery.messages.map(clean);
-    result.recovery.handoffRequests = result.handoffRequests - handoffsBeforeRetry;
+    // Claims before the start-over press must be zero; any after it (for the fresh offer) are
+    // counted separately.
+    result.recovery.handoffRequests = (handoffsAtPress ?? result.handoffRequests) - handoffsBeforeRetry;
+    result.recovery.handoffsAfterExit = handoffsAtPress == null ? 0 : result.handoffRequests - handoffsAtPress;
     result.recovery.resendPressed = resendPressed;
+    result.recovery.exitPressed = exitPressed;
+    const pressAnswers = await Promise.all(answers);
+    log.pressAnswers = result.recovery.pressAnswers = exitPressed
+      ? { hub: ((hubs) => (hubs.length >= 2 && hubs.every((h) => h === "idle") ? "idle" : hubs.find((h) => h !== "idle") ?? null))(
+        pressAnswers.filter(({ kind }) => kind === "hub").map(({ status }) => status)),
+      payee: pressAnswers.find(({ kind }) => kind === "payee")?.status ?? null }
+      : null;
+  }
+  let freshOffer = false;
+  let serverUnpaid = null;
+  let fresh = null;
+  if (exitPressed) {
+    const challenge = new URL(retryUrl).hash.split("/")[2];
+    freshOffer = new URL(resumed.url()).hash === `#/c/${challenge}` &&
+      await resumed.getByRole("heading", { name: "Review and pay", exact: true }).isVisible() &&
+      await pay.isVisible() && !(await resumed.locator("main .doc-head").textContent()).includes(offerId);
+    if (freshOffer) {
+      // Buy the fresh offer: it is paid over the same channel that still holds the stuck TLC, a
+      // path only this live run can show works.
+      fresh = { bought: false, error: null };
+      try {
+        await (await payEnabled(resumed)).click();
+        await verifyOpened(resumed);
+        Object.assign(fresh, await resumed.evaluate(async ({ old, chan }) => {
+          const { state, purchases } = window.proofdesk;
+          const id = location.hash.split("/").at(-1);
+          const rec = purchases.get(localStorage, id);
+          const oldRec = purchases.get(localStorage, old);
+          const channels = await state.node.hubChannels().catch(() => null);
+          const c = Array.isArray(channels) ? channels.find((x) => x?.channel_id === chan) : null;
+          return { sends: performance.getEntriesByName("proofdesk-sendingPayment").length, freshState: rec?.state ?? null,
+            otherHash: id !== old && rec != null && rec.payment_hash !== oldRec?.payment_hash,
+            oldState: oldRec?.state ?? null, channelReady: c?.state?.state_name === "ChannelReady" };
+        }, { old: offerId, chan: buyerChannel }));
+        fresh.bought = true;
+      } catch (error) {
+        fresh.error = clean(error.message.split("\n")[0]);
+      }
+      result.freshPurchase = fresh;
+    }
+    serverUnpaid = (await json(base, `/api/offers/${encodeURIComponent(offerId)}/invoice-status?fresh=1`)).status === "unpaid";
+  } else if (!(await opened.isVisible()) && buyerChannel) {
+    // Whether the hub saw anything of a payment still stuck at the end, for the report.
+    result.hubAtEnd = await json(base, `/api/offers/${encodeURIComponent(offerId)}/hub-status?channel=${encodeURIComponent(buyerChannel)}&fresh=1`)
+      .then((body) => body.status, (error) => `unread: ${clean(error.message)}`);
   }
   const buyable = result.recovery.state === null && await pay.isVisible() && await pay.isEnabled() &&
     await pay.getAttribute("aria-disabled") !== "true";
@@ -491,7 +636,7 @@ async function interrupted(page, open, close, result) {
     }
   }, paymentHash);
   return judgeRecovery({ ...result.recovery, opened: await opened.isVisible(), failVerdict: await terminal.isVisible(),
-    buyable, notFound, last: log.samples.at(-1) });
+    buyable, notFound, freshOffer, serverUnpaid, fresh, last: log.samples.at(-1) });
 }
 
 function contextOptions(result) {
@@ -522,7 +667,7 @@ async function runSession(browser, base, result, ckbRpc, fixture, profile) {
     if (result.kind === "read") await readJourney(page, base, result);
     else {
       await openOffer(page, base, result);
-      if (result.kind === "interrupted") result.verdict = await interrupted(page, open, close, result);
+      if (result.kind === "interrupted") result.verdict = await interrupted(page, open, close, result, base);
       else {
         await pressPay(page, result);
         await verifyOpened(page);
@@ -539,7 +684,10 @@ async function runSession(browser, base, result, ckbRpc, fixture, profile) {
     if (result.before) {
       try {
         result.after = await inventory(base);
-        assert.equal(result.before.poolAvailable - result.after.poolAvailable, 1, "expected exactly one pool claim");
+        // A claim after a start-over press, for the fresh offer, is allowed and counted on its own.
+        const laterClaims = result.verdict === released ? result.recovery?.handoffsAfterExit ?? 0 : 0;
+        const claims = result.before.poolAvailable - result.after.poolAvailable;
+        assert.ok(claims >= 1 && claims <= 1 + laterClaims, `expected exactly one pool claim before the start-over (saw ${claims})`);
         const paid = result.after.offersPaid - result.before.offersPaid;
         const open = result.before.offersOpen - result.after.offersOpen;
         if (result.kind === "interrupted") {
@@ -554,10 +702,11 @@ async function runSession(browser, base, result, ckbRpc, fixture, profile) {
         result.errors.push(clean(error.message));
       }
     }
-    setAsideNotFoundLogs(result);
     setAsideReadinessLogs(result);
+    setAsideNotFoundLogs(result);
     result.consoleErrors = result.consoleErrors.map(clean);
     if (result.readinessLogs) result.readinessLogs = result.readinessLogs.map(clean);
+    if (result.reopenReadinessLogs) result.reopenReadinessLogs = result.reopenReadinessLogs.map(clean);
     if (result.notFoundLogs) result.notFoundLogs = result.notFoundLogs.map(clean);
     delete result.paymentHash;
     if (result.consoleErrors.length) result.errors.push("browser console errors");
@@ -611,6 +760,9 @@ function reportText(report) {
     if (result.interruptionLog) lines.push(`  ${label}: ${interruptionLine(result.interruptionLog)}`);
     if (result.readinessLogs?.length) {
       lines.push(`  ${label}: ${result.readinessLogs.length} Fiber log line(s) from readiness dry runs retried before Pay, not counted`);
+    }
+    if (result.reopenReadinessLogs?.length) {
+      lines.push(`  ${label}: ${result.reopenReadinessLogs.length} Fiber log line(s) from the reopened page's readiness dry runs retried before its channel was ready, not counted`);
     }
     if (result.notFoundLogs?.length) {
       lines.push(`  ${label}: ${result.notFoundLogs.length} Fiber log line(s) for missing payment lookups after reopen, not counted`);
@@ -713,7 +865,8 @@ export async function runSpendStage(report, config, run) {
       report.interruption.errors.push("recovery released the offer without Fiber reporting Failed");
     }
     if (report.interruption.verdict === "still in flight") {
-      report.interruption.errors.push(`the payment was still in flight when the ${recoveryBudget / 1000} s recovery budget ran out`);
+      const idle = report.interruption.hubAtEnd === "idle" ? ", the hub saw nothing in flight and no start-over was pressed" : "";
+      report.interruption.errors.push(`the payment was still in flight when the ${recoveryBudget / 1000} s recovery budget ran out${idle}`);
     }
     return;
   }

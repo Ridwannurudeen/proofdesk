@@ -5,7 +5,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { classifyInvoiceStatus, PayeeStatus } from "../../server/routes.mjs";
+import { classifyHubChannel, classifyInvoiceStatus, HubChannelStatus, PayeeStatus } from "../../server/routes.mjs";
 import { loadConfig } from "../../server/config.mjs";
 import { createApp } from "../../server/index.mjs";
 
@@ -256,6 +256,219 @@ test("GET /api/offers/:id/invoice-status returns receiver status, handles errors
     server.close();
     hub.close();
     receiver.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const CHAN = "0x" + "44".repeat(32);
+const hubChan = (extra = {}) => ({ channel_id: CHAN, state: { state_name: "ChannelReady" }, offered_tlc_balance: "0x0", received_tlc_balance: "0x0", ...extra });
+
+test("classifyHubChannel is idle only for that exact ready channel with nothing in flight", () => {
+  assert.equal(classifyHubChannel({ channels: [hubChan()] }, CHAN), "idle");
+  assert.equal(classifyHubChannel({ channels: [hubChan({ pending_tlcs: [] })] }, CHAN), "idle");
+  assert.equal(classifyHubChannel({ channels: [hubChan({ channel_id: CHAN.toUpperCase().replace("0X", "0x") })] }, CHAN), "idle");
+  assert.equal(classifyHubChannel({ channels: [hubChan({ channel_id: "0x" + "45".repeat(32), offered_tlc_balance: "0x1" }), hubChan()] }, CHAN), "idle", "other channels do not matter");
+  for (const extra of [
+    { offered_tlc_balance: "0x5fd8220" },
+    { received_tlc_balance: "0x1" },
+    { pending_tlcs: [{ id: "0x0" }] },
+    { offered_tlc_balance: "0x1", state: { state_name: "ShuttingDown" } },
+  ]) {
+    assert.equal(classifyHubChannel({ channels: [hubChan(extra)] }, CHAN), "busy", JSON.stringify(extra));
+  }
+  for (const bad of [
+    null,
+    undefined,
+    [],
+    "channels",
+    {},
+    { channels: null },
+    { channels: {} },
+    { channels: [] },
+    { channels: [hubChan({ channel_id: "0x" + "45".repeat(32) })] },
+    { channels: [hubChan(), hubChan()] },
+    { channels: [null, hubChan({ state: { state_name: "AwaitingChannelReady" } })] },
+    { channels: [hubChan({ state: null })] },
+    { channels: [hubChan({ state: { state_name: "Closed" } })] },
+    { channels: [hubChan({ offered_tlc_balance: undefined })] },
+    { channels: [hubChan({ received_tlc_balance: null })] },
+    { channels: [hubChan({ offered_tlc_balance: 0 })] },
+    { channels: [hubChan({ offered_tlc_balance: "0" })] },
+    { channels: [hubChan({ received_tlc_balance: "0xzz" })] },
+    { channels: [hubChan({ pending_tlcs: "none" })] },
+    { channels: [hubChan({ pending_tlcs: {} })] },
+  ]) {
+    assert.equal(classifyHubChannel(bad, CHAN), "unknown", JSON.stringify(bad));
+  }
+});
+
+test("HubChannelStatus maps errors and timeouts to unknown, caches only idle or busy for at most 2 s, and fresh bypasses", async () => {
+  let now = 1000;
+  let calls = 0;
+  let reply = async () => ({ channels: [hubChan()] });
+  const hub = {
+    async call(method, params) {
+      calls++;
+      assert.equal(method, "list_channels");
+      assert.deepEqual(params, [{}]);
+      return reply();
+    },
+  };
+  const checker = new HubChannelStatus({ hub, ttlMs: 10000, timeoutMs: 30, now: () => now });
+  assert.equal((await checker.check(CHAN)).status, "idle");
+  assert.equal(calls, 1);
+  reply = async () => ({ channels: [hubChan({ offered_tlc_balance: "0x1" })] });
+  now += 1500;
+  assert.equal((await checker.check(CHAN)).status, "idle", "served from the cache within 2 s");
+  assert.equal(calls, 1);
+  assert.equal((await checker.check(CHAN, { fresh: true })).status, "busy", "fresh bypasses the cache");
+  assert.equal(calls, 2);
+  now += 2100; // past the 2000 ms clamp
+  reply = async () => { throw new Error("hub down"); };
+  assert.equal((await checker.check(CHAN)).status, "unknown");
+  reply = async () => new Promise(() => {}); // hangs forever
+  assert.equal((await checker.check(CHAN)).status, "unknown", "a hang times out as unknown");
+  reply = async () => ({ channels: [] });
+  assert.equal((await checker.check(CHAN)).status, "unknown");
+  const before = calls;
+  reply = async () => ({ channels: [hubChan()] });
+  assert.equal((await checker.check(CHAN)).status, "idle", "unknown is never cached");
+  assert.equal(calls, before + 1);
+  // Concurrent polls share one hub call.
+  now += 2100;
+  const [a, b] = await Promise.all([checker.check(CHAN), checker.check(CHAN)]);
+  assert.equal(a.status, "idle");
+  assert.equal(b.status, "idle");
+  assert.equal(calls, before + 2);
+  // Fresh skips the cached answer but shares a hub call already in flight.
+  let finish;
+  now += 2100;
+  reply = () => new Promise((resolve) => { finish = () => resolve({ channels: [hubChan({ received_tlc_balance: "0x2" })] }); });
+  const pending = [checker.check(CHAN, { fresh: true }), checker.check(CHAN, { fresh: true }), checker.check(CHAN)];
+  await new Promise((resolve) => setImmediate(resolve));
+  finish();
+  assert.deepEqual((await Promise.all(pending)).map((r) => r.status), ["busy", "busy", "busy"]);
+  assert.equal(calls, before + 3);
+  reply = async () => ({ channels: [hubChan()] });
+  assert.equal((await checker.check(CHAN, { fresh: true })).status, "idle", "a later fresh call asks the hub again");
+  assert.equal(calls, before + 4);
+});
+
+test("GET /api/offers/:id/hub-status validates its input, maps the hub's answer, bypasses the cache with fresh=1 and rate limits", async () => {
+  const dir = tmp();
+  let channels = async () => ({ channels: [hubChan()] });
+  let listCalls = 0;
+  const hub = await new Promise((resolve) => {
+    const s = http.createServer(async (req, res) => {
+      let b = "";
+      for await (const c of req) b += c;
+      const { method, id } = JSON.parse(b);
+      res.setHeader("content-type", "application/json");
+      if (method === "node_info") return res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { pubkey: "02" + "11".repeat(32) } }));
+      if (method === "list_channels") {
+        listCalls++;
+        try {
+          return res.end(JSON.stringify({ jsonrpc: "2.0", id, result: await channels() }));
+        } catch (e) {
+          return res.end(JSON.stringify({ jsonrpc: "2.0", id, error: { message: e.message } }));
+        }
+      }
+      res.end(JSON.stringify({ jsonrpc: "2.0", id, error: { message: "unexpected" } }));
+    });
+    s.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  fs.writeFileSync(path.join(dir, "m.key"), crypto.randomBytes(32).toString("hex"));
+  fs.mkdirSync(path.join(dir, "offers", "of1"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "offers", "of1", "meta.json"), JSON.stringify({ challenge_id: "c1", payee: PAYEE }));
+  fs.writeFileSync(path.join(dir, "offers", "of1", "receipt.bin"), "r");
+  fs.writeFileSync(path.join(dir, "offers", "of1", "invoice.txt"), "fibt1of1");
+  fs.mkdirSync(path.join(dir, "offers", "settled1"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "offers", "settled1", "meta.json"), JSON.stringify({ challenge_id: "c1", payee: PAYEE }));
+  fs.writeFileSync(path.join(dir, "offers", "settled1", "receipt.bin"), "r");
+  fs.writeFileSync(path.join(dir, "offers", "settled1", "invoice.txt"), "fibt1settled1");
+  fs.mkdirSync(path.join(dir, "pool"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "pool", "consumed.json"), JSON.stringify(["settled1"]));
+  const cfg = loadConfig({
+    PROOFDESK_HUB_WS: "/ip4/127.0.0.1/tcp/8238/ws/p2p/Qm",
+    PROOFDESK_HUB_RPC: `http://127.0.0.1:${hub.address().port}`,
+    PROOFDESK_MAINTAINER_KEY_FILE: path.join(dir, "m.key"),
+    PROOFDESK_POOL_DIR: path.join(dir, "pool"),
+    PROOFDESK_OFFERS_DIR: path.join(dir, "offers"),
+    PROOFDESK_CHALLENGES_DIR: path.join(dir, "challenges"),
+  });
+  const { server } = await createApp(cfg);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  let requests = 0;
+  const ask = async (id, channel, { fresh = false } = {}) => {
+    requests++;
+    const q = channel === undefined ? "" : `?channel=${encodeURIComponent(channel)}${fresh ? "&fresh=1" : ""}`;
+    const r = await fetch(`${origin}/api/offers/${id}/hub-status${q}`);
+    return { code: r.status, body: await r.json() };
+  };
+  try {
+    for (const [reply, expected] of [
+      [{ channels: [hubChan()] }, "idle"],
+      [{ channels: [hubChan({ offered_tlc_balance: "0x5fd8220" })] }, "busy"],
+      [{ channels: [hubChan({ received_tlc_balance: "0x1" })] }, "busy"],
+      [{ channels: [hubChan({ pending_tlcs: [{}] })] }, "busy"],
+      [{ channels: [] }, "unknown"],
+      [{ channels: [hubChan({ state: { state_name: "NegotiatingFunding" } })] }, "unknown"],
+      [{ nothing: true }, "unknown"],
+    ]) {
+      channels = async () => reply;
+      const res = await ask("of1", CHAN, { fresh: true });
+      assert.equal(res.code, 200);
+      assert.equal(res.body.status, expected, JSON.stringify(reply));
+      assert.match(res.body.checked_at, /^\d{4}-\d\d-\d\dT/);
+    }
+    channels = async () => { throw new Error("hub error"); };
+    assert.equal((await ask("of1", CHAN, { fresh: true })).body.status, "unknown");
+
+    // A 2 s cache serves polling; fresh=1 asks the hub again.
+    channels = async () => ({ channels: [hubChan()] });
+    const before = listCalls;
+    assert.equal((await ask("of1", CHAN)).body.status, "idle");
+    channels = async () => ({ channels: [hubChan({ offered_tlc_balance: "0x1" })] });
+    assert.equal((await ask("of1", CHAN)).body.status, "idle");
+    assert.equal(listCalls, before + 1);
+    assert.equal((await ask("of1", CHAN, { fresh: true })).body.status, "busy");
+    assert.equal(listCalls, before + 2);
+
+    // A paid offer is never reported idle, whatever the hub says.
+    channels = async () => ({ channels: [hubChan()] });
+    const paid = await ask("settled1", CHAN, { fresh: true });
+    assert.equal(paid.code, 200);
+    assert.equal(paid.body.status, "unknown");
+
+    for (const bad of [undefined, "", "44".repeat(32), "0x" + "44".repeat(31), "0x" + "44".repeat(33), "0x" + "4G".repeat(32), "0x" + "AB".repeat(32), "0X" + "44".repeat(32), ` ${CHAN}`]) {
+      const r = await ask("of1", bad);
+      assert.equal(r.code, 400, String(bad));
+      assert.match(r.body.error, /channel/);
+    }
+    assert.equal((await ask("bad!id", CHAN)).code, 400);
+    assert.equal((await ask("unknown-offer", CHAN)).code, 404);
+    assert.equal((await fetch(`${origin}/api/offers/of1/hub-status?channel=${CHAN}`, { method: "POST" })).status, 404);
+
+    // 60 requests per minute per client; the 61st is refused.
+    let limited = false;
+    while (requests < 70) {
+      const r = await ask("of1", CHAN);
+      if (r.code === 429) {
+        assert.match(r.body.error, /too many/i);
+        assert.equal(requests, 61);
+        limited = true;
+        break;
+      }
+      assert.equal(r.code, 200);
+    }
+    assert.equal(limited, true, "rate limit did not trigger");
+    // The invoice-status quota is separate.
+    assert.notEqual((await fetch(`${origin}/api/offers/of1/invoice-status`)).status, 429);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    hub.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

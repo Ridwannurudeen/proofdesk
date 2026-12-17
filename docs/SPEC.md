@@ -64,6 +64,17 @@ and ready again in this page, carries no offered or received TLC balance or pend
 still has the balance saved before paying, and the server's payee check reports the invoice
 as unpaid. An expired invoice or refused resend is closed only when the payee check also
 reports unpaid; otherwise the offer stays pending.
+Closing a tab right after a send can leave the browser's payment wedged: on the live testnet
+the reopened node kept the payment Inflight with an offered TLC that the hub never received.
+After the reopened channel has been ready for 120 s with the payment still stuck and that
+channel still offering a TLC, the page offers "Start over with a fresh offer" only while the
+server reports the hub sees nothing in flight on that channel on two separate checks at least
+3 s apart (`GET /api/offers/<id>/hub-status?channel=<id>`: `idle`, `busy` or `unknown`, never
+`idle` on doubt) and the payee check reports unpaid. The press asks the hub, the payee and the
+hub again. The record becomes `abandoned` (never resent, resumed or followed) and the challenge
+is released. The fresh offer is paid over the same channel, which still holds the stuck TLC;
+that path is unproven on the live network until the gate's interrupted run passes with it. The
+stuck attempt stays in that browser and could in theory still complete later.
 Record a successful payment even if the opening value cannot be verified. Check
 sha256(preimage) == H, the maintainer key and the tag before decrypting. Compare the
 revealed input on the old and fixed revisions. The offline kit includes the plaintext

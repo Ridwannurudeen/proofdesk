@@ -62,3 +62,31 @@ test("begin() stores feeCap when given and omits it when absent", () => {
   const withoutCap = purchases.begin(s, { ...offer, offer_id: "o2", challenge_id: "c2", payment_hash: "cd".repeat(32) });
   assert.equal(withoutCap.feeCap, undefined);
 });
+
+test("abandon() only moves a sent record, which then never changes, resumes or blocks", () => {
+  const s = new MemoryStorage();
+  purchases.begin(s, offer);
+  assert.equal(purchases.abandon(s, "o1"), null, "an intent is never abandoned");
+  assert.equal(purchases.abandon(s, "missing"), null);
+  purchases.update(s, "o1", { state: "sent" });
+  const rec = purchases.abandon(s, "o1");
+  assert.equal(rec.state, "abandoned");
+  assert.ok(Date.parse(rec.abandoned_at) > 0);
+  assert.equal(purchases.abandon(s, "o1"), null, "a second abandon writes nothing");
+  for (const patch of [{ state: "paid" }, { state: "settled", preimage: "11".repeat(32) }, { state: "failed" }, { state: "sent" }, { slow: true }, { resends: 1 }]) {
+    assert.equal(purchases.update(s, "o1", patch).state, "abandoned", JSON.stringify(patch));
+  }
+  assert.deepEqual(purchases.get(s, "o1"), rec);
+  assert.deepEqual(purchases.open(s), []);
+  assert.equal(purchases.blocking(s, "c1"), null);
+  assert.deepEqual(purchases.closedOfferIds(s), ["o1"]);
+  assert.throws(() => purchases.begin(s, offer), /never sent/);
+  assert.throws(() => purchases.begin(s, { ...offer, offer_id: "o2" }), /payment hash already/);
+  assert.equal(purchases.begin(s, { ...offer, offer_id: "o2", payment_hash: "cd".repeat(32) }).state, "intent", "a fresh offer of the same challenge can be bought");
+  for (const st of ["settled", "failed", "paid"]) {
+    const t = new MemoryStorage();
+    purchases.begin(t, offer);
+    purchases.update(t, "o1", { state: st });
+    assert.equal(purchases.abandon(t, "o1"), null, st);
+  }
+});

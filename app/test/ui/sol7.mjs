@@ -56,12 +56,12 @@ const channel = "0x" + "44".repeat(32);
 const challengeIds = ["chrono-1705", "molecule-117"];
 const fullRouteDelayMs = 10000;
 
-async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds, balanceDelay = 0, pendingPolls = 0, failed = false, holdReadiness = false, loseFirstHandoff = false, routing = null, payeeStatus = "unpaid" } = {}) {
+async function fixture(t, { count = 3, empty = false, badOpening = false, immediate = false, available = challengeIds, balanceDelay = 0, pendingPolls = 0, failed = false, holdReadiness = false, loseFirstHandoff = false, routing = null, payeeStatus = "unpaid", hubStatus = "unknown" } = {}) {
   const context = await browser.newContext({ viewport: { width: 375, height: 800 } });
   t.after(() => context.close());
   const page = await context.newPage();
   page.setDefaultTimeout(4000);
-  const stats = { handoffs: 0, handoffRequests: [], next: 0, payeeStatus, invoiceStatusCalls: 0, invoiceStatusQueries: [] };
+  const stats = { handoffs: 0, handoffRequests: [], next: 0, payeeStatus, invoiceStatusCalls: 0, invoiceStatusQueries: [], hubStatus, hubStatusCalls: 0, hubStatusQueries: [] };
   const claims = new Set();
   const catalogue = Object.fromEntries(challengeIds.map((id) => {
     const challenge = { id, title: id, repo: "example/demo", old_rev: "1".repeat(40), rule: "The result survives storage.", image_id: "0".repeat(64), price_shannons: 100000000, network: "testnet", maintainer_pubkey: signer };
@@ -239,6 +239,16 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
         if (next === "abort") return route.abort("failed");
         if (next === "http500") return json({ error: "server error" }, 500);
         return json({ status: next });
+      }
+      if (c === "hub-status") {
+        stats.hubStatusCalls++;
+        stats.hubStatusQueries.push(url.search);
+        return (async () => {
+          const next = typeof stats.hubStatus === "function" ? await stats.hubStatus(stats.hubStatusCalls, url.searchParams.get("fresh") === "1") : stats.hubStatus;
+          if (next === "abort") return route.abort("failed");
+          if (next === "http500") return json({ error: "server error" }, 500);
+          return json({ status: next });
+        })();
       }
       return json(offers[b]);
     }
@@ -953,8 +963,8 @@ const resendButton = (page) => page.getByRole("button", { name: "Send the paymen
 const recheckButton = (page) => page.getByRole("button", { name: "Check payment status" });
 const progressText = (page) => page.locator("#payment-progress").textContent();
 const resumedRecord = (page) => page.evaluate((id) => JSON.parse(localStorage.getItem("proofdesk.purchase." + id)), resumedOffer);
-async function resumeSent(t, { items = {}, snapshot = true, record = {}, routing = null, payeeStatus = "unpaid", beforeReload } = {}) {
-  const f = await fixture(t, { routing, payeeStatus });
+async function resumeSent(t, { items = {}, snapshot = true, record = {}, routing = null, payeeStatus = "unpaid", hubStatus, beforeReload } = {}) {
+  const f = await fixture(t, { routing, payeeStatus, hubStatus });
   const { page, invoices } = f;
   const invoice = `fixture-invoice-${resumedOffer}`;
   await page.goto(app);
@@ -970,7 +980,7 @@ async function resumeSent(t, { items = {}, snapshot = true, record = {}, routing
   await page.goto(app + `#/o/chrono-1705/${resumedOffer}`);
   await beforeReload?.(page);
   await page.reload();
-  return { ...f, H: invoices[invoice].H };
+  return { ...f, H: invoices[invoice].H, k: invoices[invoice].k };
 }
 // The channel is ready again in this session and the node has answered `seen` for the payment;
 // then a few more polls, so a resend would have had every chance to appear.
@@ -1332,6 +1342,319 @@ test("Interrupted payment: feeCap saved at begin() is reused on resend, and miss
   assert.match(await progressText(noCap.page), /no recorded fee cap/i);
   assert.equal(await sentCount(noCap.page), 0);
 });
+
+// A payment stuck in this browser's node, as the live interruption run saw it: Fiber keeps it
+// Inflight with an offered TLC that the hub never received. The page clock is faked so the 120 s
+// rule can be crossed without waiting.
+const exitButton = (page) => page.getByRole("button", { name: "Start over with a fresh offer" });
+const wedged = { "fixture.lookup": "Inflight", "fixture.offered": "0x5fd8220" };
+async function stuckPage(t, { items = wedged, hubStatus = "idle", payeeStatus = "unpaid", record } = {}) {
+  const f = await resumeSent(t, { items, hubStatus, payeeStatus, record, beforeReload: (p) => p.clock.install() });
+  await settledOn(f.page, items["fixture.lookup"] ?? "missing");
+  return f;
+}
+// Past the 120 s rule, then past the next 5 s hub poll, so two separate hub answers exist.
+async function pastExitRule(page) {
+  await page.clock.fastForward(STUCK_MS + 1000);
+  await page.waitForTimeout(800);
+  await page.clock.fastForward(6000);
+  await page.waitForTimeout(800);
+}
+const STUCK_MS = 120000;
+
+for (const [name, items] of [["Inflight with an offered TLC", wedged], ["Created with an offered TLC", { ...wedged, "fixture.lookup": "Created" }], ["not found with an offered TLC", { "fixture.offered": "0x5fd8220" }]]) {
+  test(`Stuck payment: ${name}, an idle hub and an unpaid invoice offer a start-over only after 120 s of readiness and two idle hub answers`, async (t) => {
+    const { page, stats } = await stuckPage(t, { items });
+    await page.clock.fastForward(STUCK_MS - 10000);
+    await page.waitForTimeout(1000);
+    assert.equal(await exitButton(page).count(), 0, "the start-over appeared before 120 s");
+    assert.equal(stats.hubStatusCalls, 0, "the hub was asked before 120 s");
+    await page.clock.fastForward(11000);
+    await page.locator("#payment-progress").filter({ hasText: /asking it again a few seconds apart/ }).waitFor();
+    assert.equal(stats.hubStatusCalls, 1);
+    assert.equal(await exitButton(page).count(), 0, "one idle hub answer showed the start-over");
+    await page.clock.fastForward(6000);
+    await exitButton(page).waitFor();
+    assert.ok(stats.hubStatusCalls >= 2);
+    assert.match(await progressText(page), /hub sees nothing in flight on your channel and the payee confirms this invoice is unpaid.*if it ever completed later, you would have paid for two offers \(about 1 test CKB each\)/);
+    assert.equal(stats.hubStatusQueries[0], `?channel=${encodeURIComponent(channel)}`);
+    assert.equal(await resendButton(page).count(), 0);
+    assert.equal(await pay(page).count(), 0);
+    assert.equal(await sentCount(page), 0);
+    assert.equal((await resumedRecord(page)).state, "sent");
+  });
+}
+
+for (const lookup of ["Created", "Inflight"]) {
+  test(`Stuck payment: ${lookup} with no offered TLC on this node's channel never offers a start-over`, async (t) => {
+    const { page, stats } = await stuckPage(t, { items: { "fixture.lookup": lookup } });
+    await pastExitRule(page);
+    await pastExitRule(page);
+    assert.equal(await exitButton(page).count(), 0);
+    assert.equal(stats.hubStatusCalls, 0, "the hub was asked for a payment that is not wedged");
+    assert.match(await progressText(page), new RegExp(`reports this payment as ${lookup}.*Nothing is sent again`));
+    assert.equal((await resumedRecord(page)).state, "sent");
+  });
+}
+
+test("Stuck payment: the 120 s count starts only once this node's channel offers a TLC, and a press after it clears abandons nothing", async (t) => {
+  const { page, stats } = await stuckPage(t, { items: { "fixture.lookup": "Inflight" } });
+  await page.clock.fastForward(STUCK_MS - 5000);
+  await page.waitForTimeout(800);
+  await page.evaluate(() => localStorage.setItem("fixture.offered", "0x5fd8220"));
+  await page.waitForTimeout(800);
+  await page.clock.fastForward(30000);
+  await page.waitForTimeout(800);
+  await page.clock.fastForward(6000);
+  await page.waitForTimeout(800);
+  assert.equal(await exitButton(page).count(), 0, "time before the TLC appeared was counted");
+  assert.equal(stats.hubStatusCalls, 0, "the hub was asked before 120 s with the TLC offered");
+  await pastExitRule(page);
+  await exitButton(page).waitFor();
+  // The offered balance clears while the press is checking: nothing is abandoned.
+  await page.evaluate((id) => {
+    const node = window.proofdesk.state.node;
+    const orig = node.hubChannels.bind(node);
+    node.hubChannels = async () => (await orig()).map((c) => (window.proofdesk.state.abandoning.has(id) ? { ...c, offered_tlc_balance: "0x0" } : c));
+  }, resumedOffer);
+  await exitButton(page).click();
+  await page.waitForFunction(() => window.proofdesk.state.abandoning.size === 0);
+  await page.waitForTimeout(300);
+  assert.equal((await resumedRecord(page)).state, "sent");
+  assert.equal(new URL(page.url()).hash, `#/o/chrono-1705/${resumedOffer}`);
+});
+
+test("Stuck payment: hub answers that are not idle every time in a row never offer a start-over", async (t) => {
+  const { page, stats } = await stuckPage(t, { hubStatus: (n) => (n % 2 ? "idle" : "busy") });
+  await page.evaluate(() => {
+    const offered = window.proofdesk.state.exit;
+    const add = offered.add.bind(offered);
+    offered.add = (id) => { window.fixtureEverOffered = true; return add(id); };
+  });
+  for (let i = 0; i < 3; i++) await pastExitRule(page);
+  assert.ok(stats.hubStatusCalls >= 4, String(stats.hubStatusCalls));
+  assert.equal(await page.evaluate(() => window.fixtureEverOffered ?? false), false, "the start-over was offered between busy answers");
+  assert.equal(await exitButton(page).count(), 0);
+  assert.equal((await resumedRecord(page)).state, "sent");
+});
+
+test("Stuck payment: a channel that dropped restarts the 120 s, and a resend already used or a changed balance never offers a start-over", async (t) => {
+  const { page, stats } = await stuckPage(t);
+  await page.clock.fastForward(STUCK_MS - 20000);
+  await page.evaluate(() => { window.proofdesk.state.usable = false; });
+  await page.waitForTimeout(800);
+  await page.evaluate(() => { window.proofdesk.state.usable = true; });
+  await page.waitForTimeout(800);
+  await page.clock.fastForward(30000);
+  await page.waitForTimeout(800);
+  assert.equal(await exitButton(page).count(), 0, "the drop did not restart the count");
+  assert.equal(stats.hubStatusCalls, 0);
+  await pastExitRule(page);
+  await exitButton(page).waitFor();
+
+  for (const opts of [{ record: { resends: 1 } }, { items: { ...wedged, "fixture.balance": "899999900" } }, { items: { ...wedged, "fixture.channels": "2" } }]) {
+    const other = await stuckPage(t, opts);
+    await pastExitRule(other.page);
+    await other.page.waitForTimeout(800);
+    assert.equal(await exitButton(other.page).count(), 0, JSON.stringify(opts));
+    assert.equal(other.stats.hubStatusCalls, 0, JSON.stringify(opts));
+  }
+});
+
+for (const [hubStatus, payeeStatus, words] of [
+  ["busy", "unpaid", /hub still sees a payment in flight/],
+  ["unknown", "unpaid", /hub could not confirm that nothing is in flight/],
+  ["http500", "unpaid", /hub could not confirm that nothing is in flight/],
+  ["abort", "unpaid", /hub could not confirm that nothing is in flight/],
+  ["idle", "paid", /payee reports this invoice as paid/],
+  ["idle", "unknown", /payee could not confirm this invoice is unpaid/],
+  ["idle", "http500", /payee could not confirm this invoice is unpaid/],
+]) {
+  test(`Stuck payment: hub ${hubStatus} with payee ${payeeStatus} keeps waiting with a re-check and no start-over`, async (t) => {
+    const { page, stats } = await stuckPage(t, { hubStatus, payeeStatus });
+    await pastExitRule(page);
+    await page.locator("#payment-progress").filter({ hasText: words }).waitFor();
+    assert.match(await progressText(page), /cannot start over yet\. Nothing is sent again/);
+    assert.ok(stats.hubStatusCalls >= 1);
+    if (hubStatus !== "idle") assert.equal(stats.invoiceStatusCalls, 0, "the payee was asked although the hub did not confirm");
+    await page.waitForTimeout(1000);
+    assert.equal(await exitButton(page).count(), 0);
+    await recheckButton(page).waitFor();
+    assert.equal(await sentCount(page), 0);
+    assert.equal((await resumedRecord(page)).state, "sent");
+  });
+}
+
+test("Stuck payment: the press sends nothing, marks the record abandoned and opens a fresh offer; a reload never follows it again", async (t) => {
+  const { page, stats } = await stuckPage(t);
+  await pastExitRule(page);
+  await exitButton(page).waitFor();
+  stats.next = 1; // the fixture's next offer cycles; the server excludes closed offers itself
+  const hubBefore = stats.hubStatusCalls;
+  const payeeBefore = stats.invoiceStatusCalls;
+  await exitButton(page).click();
+  await page.waitForURL((url) => url.hash === "#/c/chrono-1705");
+  await review(page);
+  await page.getByRole("note").filter({ hasText: /You started over with this fresh offer\. The earlier payment stays stuck in this browser.*two offers \(about 1 test CKB each\)/ }).waitFor();
+  assert.equal(stats.hubStatusQueries.slice(hubBefore).filter((q) => q.endsWith("&fresh=1")).length, 2, "the press did not ask the hub fresh before and after the payee");
+  assert.equal(stats.invoiceStatusQueries.slice(payeeBefore).filter((q) => q === "?fresh=1").length, 1, "the press did not ask the payee fresh");
+  assert.ok(await page.locator(".doc-head").filter({ hasText: "offer chrono-1705-1" }).isVisible(), "the fresh offer is not a different offer");
+  assert.ok(await pay(page).isVisible());
+  const rec = await resumedRecord(page);
+  assert.equal(rec.state, "abandoned");
+  assert.ok(Date.parse(rec.abandoned_at) > 0);
+  assert.equal(await sentCount(page), 0);
+  assert.equal(stats.handoffs, 0);
+  assert.equal(await page.evaluate(() => performance.getEntriesByName("proofdesk-resendingPayment").length), 0);
+  assert.equal(await page.evaluate(() => window.proofdesk.purchases.blocking(localStorage, "chrono-1705")), null);
+
+  // The notice is shown once.
+  await page.goto(app + "#/");
+  await page.goto(app + "#/c/chrono-1705");
+  await review(page);
+  assert.equal(await page.getByRole("note").filter({ hasText: /You started over/ }).count(), 0);
+
+  // After a reload the abandoned record is never followed, resent or offered again.
+  await page.goto(app + `#/o/chrono-1705/${resumedOffer}`);
+  await page.reload();
+  await page.locator(".pay .verdict.fail").filter({ hasText: /set this payment aside/ }).waitFor();
+  await page.getByRole("link", { name: "Get a fresh offer" }).waitFor();
+  await page.waitForFunction(() => window.proofdesk.state.usable);
+  await page.evaluate(() => localStorage.removeItem("fixture.offered"));
+  await page.clock.fastForward(STUCK_MS + 1000);
+  await page.waitForTimeout(1500);
+  const after = await page.evaluate((id) => ({ polling: window.proofdesk.state.polling.has(id), probed: window.proofdesk.state.lastProbe.has(id),
+    exit: window.proofdesk.state.exit.has(id), resend: window.proofdesk.state.resend.has(id) }), resumedOffer);
+  assert.deepEqual(after, { polling: false, probed: false, exit: false, resend: false });
+  assert.equal(await resendButton(page).count(), 0);
+  assert.equal(await exitButton(page).count(), 0);
+  assert.equal(await sentCount(page), 0);
+  assert.deepEqual(await resumedRecord(page), rec);
+  // The fresh offer can be bought: one payment, for the new offer only.
+  stats.next = 2;
+  await page.evaluate(() => localStorage.removeItem("fixture.lookup"));
+  await page.goto(app + "#/c/chrono-1705");
+  await review(page);
+  await (await payEnabled(page, 4000)).click();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  assert.equal(await sentCount(page), 1);
+  assert.equal((await resumedRecord(page)).state, "abandoned");
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("proofdesk.purchase.chrono-1705-2")).state), "settled");
+});
+
+test("Stuck payment: duplicate presses, a second tab and a reload mid-press abandon at most once", async (t) => {
+  const { context, page, stats } = await stuckPage(t);
+  await pastExitRule(page);
+  await exitButton(page).waitFor();
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  stats.hubStatus = (_n, fresh) => (fresh ? held.then(() => "idle") : "idle");
+  await exitButton(page).scrollIntoViewIfNeeded();
+  const box = await exitButton(page).boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { clickCount: 3 });
+  await page.waitForFunction(() => window.proofdesk.state.abandoning.size === 1);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  assert.equal(stats.hubStatusQueries.filter((q) => q.endsWith("&fresh=1")).length, 1, "a duplicate press asked again");
+  const tab = await context.newPage();
+  await tab.goto(app + `#/o/chrono-1705/${resumedOffer}`);
+  await tab.getByText(/already open in another tab/).first().waitFor();
+  await tab.waitForTimeout(1000);
+  assert.equal(await exitButton(tab).count(), 0, "a second tab offered a start-over");
+  await tab.close();
+  // Reload while the press waits for the hub: nothing was written, and the old press is gone.
+  await page.reload();
+  release();
+  await settledOn(page, "Inflight");
+  let rec = await resumedRecord(page);
+  assert.equal(rec.state, "sent");
+  assert.equal(rec.abandoned_at, undefined);
+  // The reloaded page counts its own 120 s again, then one press abandons once.
+  stats.hubStatus = "idle";
+  await pastExitRule(page);
+  await exitButton(page).waitFor();
+  stats.next = 1;
+  await exitButton(page).click({ clickCount: 2 });
+  await page.waitForURL((url) => url.hash === "#/c/chrono-1705");
+  rec = await resumedRecord(page);
+  assert.equal(rec.state, "abandoned");
+  const stamp = rec.abandoned_at;
+  await page.waitForTimeout(500);
+  assert.equal((await resumedRecord(page)).abandoned_at, stamp, "a second abandon was written");
+  assert.equal(await sentCount(page), 0);
+});
+
+test("Stuck payment: Fiber Success recorded while a press waits for the hub abandons nothing", async (t) => {
+  const { page, stats, H, k } = await stuckPage(t);
+  await pastExitRule(page);
+  await exitButton(page).waitFor();
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  stats.hubStatus = (_n, fresh) => (fresh ? held.then(() => "idle") : "idle");
+  await exitButton(page).click();
+  await page.waitForFunction(() => window.proofdesk.state.abandoning.size === 1);
+  await page.evaluate(({ H, k }) => {
+    localStorage.removeItem("fixture.lookup");
+    localStorage.setItem("fixture.payment." + H, JSON.stringify({ status: "Success", payment_preimage: k, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" }));
+  }, { H, k });
+  await page.waitForFunction((id) => JSON.parse(localStorage.getItem("proofdesk.purchase." + id)).state === "settled", resumedOffer);
+  release();
+  await page.waitForFunction(() => window.proofdesk.state.abandoning.size === 0);
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  const rec = await resumedRecord(page);
+  assert.equal(rec.state, "settled");
+  assert.equal(rec.abandoned_at, undefined);
+  assert.equal(await sentCount(page), 0);
+});
+
+test("Stuck payment: Fiber Success while the start-over is shown opens the report and abandons nothing", async (t) => {
+  const { page, H, k } = await stuckPage(t);
+  await pastExitRule(page);
+  await exitButton(page).waitFor();
+  await page.evaluate(({ H, k }) => {
+    localStorage.removeItem("fixture.lookup");
+    localStorage.setItem("fixture.payment." + H, JSON.stringify({ status: "Success", payment_preimage: k, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" }));
+  }, { H, k });
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  const rec = await resumedRecord(page);
+  assert.equal(rec.state, "settled");
+  assert.equal(rec.abandoned_at, undefined);
+  assert.equal(await sentCount(page), 0);
+});
+
+for (const [name, flip] of [
+  ["the hub to busy", { hub: "busy" }],
+  ["the hub to unknown", { hub: "abort" }],
+  ["the hub to busy after the payee answers", { hubAfterPayee: "busy" }],
+  ["the payee to paid", { payee: "paid" }],
+  ["the payee to unknown", { payee: "http500" }],
+  ["Fiber to Success", { lookup: "Success" }],
+  ["Fiber to Failed", { lookup: "Failed" }],
+]) {
+  test(`Stuck payment: a press-time flip of ${name} abandons nothing`, async (t) => {
+    const { page, stats } = await stuckPage(t);
+    await pastExitRule(page);
+    await exitButton(page).waitFor();
+    if (flip.hub) stats.hubStatus = (_n, fresh) => (fresh ? flip.hub : "idle");
+    let freshHub = 0;
+    if (flip.hubAfterPayee) stats.hubStatus = (_n, fresh) => (fresh && ++freshHub === 2 ? flip.hubAfterPayee : "idle");
+    if (flip.payee) stats.payeeStatus = () => flip.payee;
+    if (flip.lookup) {
+      await page.evaluate(({ id, lookup }) => {
+        const node = window.proofdesk.state.node;
+        const orig = node.getPayment.bind(node);
+        node.getPayment = async (hash) => (window.proofdesk.state.abandoning.has(id) ? { status: lookup } : orig(hash));
+      }, { id: resumedOffer, lookup: flip.lookup });
+    }
+    await exitButton(page).click();
+    await page.waitForFunction(() => window.proofdesk.state.abandoning.size === 0);
+    await page.waitForTimeout(300);
+    const rec = await resumedRecord(page);
+    assert.equal(rec.state, "sent");
+    assert.equal(rec.abandoned_at, undefined);
+    assert.equal(new URL(page.url()).hash, `#/o/chrono-1705/${resumedOffer}`);
+    assert.equal(await sentCount(page), 0);
+  });
+}
 
 test("6. The static verifier accepts genuine public files and rejects altered or mismatched files", async (t) => {
   const { page } = await fixture(t);

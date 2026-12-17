@@ -135,3 +135,67 @@ export class PayeeStatus {
     return value;
   }
 }
+
+export const CHANNEL_ID = /^0x[0-9a-f]{64}$/;
+const QUANTITY = /^0x[0-9a-f]+$/i;
+
+// What the hub's own list_channels says about one buyer channel. "idle" only when exactly that
+// channel is listed, ChannelReady, with zero offered and received TLC balances and no pending
+// TLCs; "busy" when it is listed with any of those non-zero; "unknown" for everything else,
+// including a missing or malformed field. Never "idle" on doubt.
+export function classifyHubChannel(result, channelId) {
+  if (!result || typeof result !== "object" || !Array.isArray(result.channels)) return "unknown";
+  const found = result.channels.filter((c) => c && typeof c === "object" && typeof c.channel_id === "string" && c.channel_id.toLowerCase() === channelId);
+  if (found.length !== 1) return "unknown";
+  const [c] = found;
+  if (!QUANTITY.test(c.offered_tlc_balance ?? "") || !QUANTITY.test(c.received_tlc_balance ?? "")) return "unknown";
+  if (c.pending_tlcs != null && !Array.isArray(c.pending_tlcs)) return "unknown";
+  if (BigInt(c.offered_tlc_balance) > 0n || BigInt(c.received_tlc_balance) > 0n || (c.pending_tlcs?.length ?? 0) > 0) return "busy";
+  return c.state?.state_name === "ChannelReady" ? "idle" : "unknown";
+}
+
+export class HubChannelStatus {
+  constructor({ hub, ttlMs = 0, timeoutMs = 2000, now = () => Date.now() }) {
+    this.hub = hub;
+    this.ttlMs = Math.max(0, Math.min(ttlMs, 2000));
+    this.timeoutMs = timeoutMs;
+    this.now = now;
+    this.cache = new Map();
+    this.inflight = new Map();
+  }
+
+  // `fresh` skips the cached answer only; a hub call already in flight is shared.
+  async check(channelId, { fresh = false } = {}) {
+    const hit = fresh ? null : this.cache.get(channelId);
+    if (hit && this.now() - hit.at < this.ttlMs) return hit.value;
+    if (this.inflight.has(channelId)) return this.inflight.get(channelId);
+    const p = this.ask(channelId).finally(() => this.inflight.delete(channelId));
+    this.inflight.set(channelId, p);
+    return p;
+  }
+
+  async ask(channelId) {
+    const startedAt = this.now();
+    let status = "unknown";
+    let timer;
+    try {
+      const r = await Promise.race([
+        this.hub.call("list_channels", [{}]),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), this.timeoutMs); }),
+      ]);
+      status = classifyHubChannel(r, channelId);
+    } catch {
+      status = "unknown";
+    } finally {
+      clearTimeout(timer);
+    }
+    const value = { status, checked_at: new Date(this.now()).toISOString() };
+    if (status !== "unknown" && this.ttlMs > 0) {
+      const prev = this.cache.get(channelId);
+      if (!prev || prev.at <= startedAt) this.cache.set(channelId, { at: startedAt, value });
+    } else {
+      this.cache.delete(channelId);
+    }
+    return value;
+  }
+}

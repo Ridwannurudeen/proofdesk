@@ -12,6 +12,9 @@
 //   failed   the node reported Failed (no money moved); the offer is closed for this browser
 //   lost     an intent with no payment known to the node (the tab closed between storing the
 //            intent and sending); the offer is closed for this browser
+//   abandoned a sent payment stuck in this browser's node that the hub saw nothing of and the
+//            payee confirmed unpaid; set aside on a press and never resent, resumed or
+//            followed again; the offer is closed for this browser
 const PREFIX = "proofdesk.purchase.";
 
 function readRecord(value) {
@@ -40,7 +43,7 @@ export function all(storage) {
 const BLOCKING = new Set(["intent", "sent", "paid", "settled"]);
 
 // The purchase that stops any other offer of this challenge being paid: one in flight or
-// already settled. Failed and lost purchases moved no money and do not block.
+// already settled. Failed, lost and abandoned purchases do not block.
 export function blocking(storage, challengeId) {
   return all(storage).find((r) => r.challenge_id === challengeId && BLOCKING.has(r.state)) ?? null;
 }
@@ -70,16 +73,26 @@ export function snapshot(storage, offerId) {
   return get(storage, offerId)?.snapshot ?? null;
 }
 
-const ORDER = { intent: 0, sent: 1, failed: 2, lost: 2, paid: 3, settled: 4 };
+const ORDER = { intent: 0, sent: 1, failed: 2, lost: 2, abandoned: 2, paid: 3, settled: 4 };
 
 export function update(storage, offerId, patch) {
   const rec = get(storage, offerId);
   if (!rec) throw new Error(`no purchase for offer ${offerId}`);
   if (patch.state && ORDER[patch.state] < ORDER[rec.state]) return rec; // never move backwards
-  if (rec.state === "settled") return rec;
+  if (rec.state === "settled" || rec.state === "abandoned") return rec;
   const next = { ...rec, ...patch, updated_at: new Date().toISOString() };
   storage.setItem(PREFIX + offerId, JSON.stringify(next));
   return next;
+}
+
+// The one way into "abandoned": only from "sent", stamped before anything else happens. Returns
+// the stored record, or null when the record is no longer "sent".
+export function abandon(storage, offerId) {
+  const rec = get(storage, offerId);
+  if (rec?.state !== "sent") return null;
+  const next = { ...rec, state: "abandoned", abandoned_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+  storage.setItem(PREFIX + offerId, JSON.stringify(next));
+  return get(storage, offerId)?.state === "abandoned" ? next : null;
 }
 
 // A late channel observation can fill in the receipt without changing the purchase.

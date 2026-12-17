@@ -198,3 +198,122 @@ test("not-found set-aside rejects non-interrupted rows, pre-reopen lines, other 
     assert.equal(row.notFoundLogs?.length ?? 0, 0, label);
   }
 });
+
+// A stuck payment set aside on the start-over press, as interrupted() collects it.
+const released = "stuck payment released after hub confirmation";
+const stuckExit = (extra = {}) => seen({
+  exitShown: { at: 170000, readyAt: 46473, verdict: { verdict: "ready", hub: "idle", payee: "unpaid" } },
+  exitPressed: true, state: "abandoned", pressAnswers: { hub: "idle", payee: "unpaid" }, serverUnpaid: true, freshOffer: true,
+  handoffsAfterExit: 0, last: sample("Inflight", "0x5fd8220"),
+  fresh: { bought: true, error: null, sends: 1, freshState: "settled", otherHash: true, oldState: "abandoned", channelReady: true }, ...extra });
+
+test("a stuck payment set aside after hub and payee confirmation passes once the fresh offer is bought over the same channel", async () => {
+  assert.equal(judgeRecovery(stuckExit()), released);
+  assert.equal(judgeRecovery(stuckExit({ handoffsAfterExit: 1 })), released, "a claim after the press is counted separately");
+  const report = gate({ GATE_SPEND: "1", GATE_INTERRUPT: "1" });
+  await runSpendStage(report, online, async (result) => {
+    result.verdict = released;
+  });
+  assert.deepEqual(report.interruption.errors, []);
+  assert.equal(summary(report).interruptionsPassed, 1);
+});
+
+test("the start-over verdict fails without both confirmations, before 120 s, without abandon, on a second send or a claim before the press", () => {
+  for (const [label, extra, error] of [
+    ["hub busy when shown", { exitShown: { at: 170000, readyAt: 46473, verdict: { verdict: "unconfirmed", hub: "busy", payee: null } } }, /without both/],
+    ["hub unknown when shown", { exitShown: { at: 170000, readyAt: 46473, verdict: { verdict: "unconfirmed", hub: "unknown", payee: null } } }, /without both/],
+    ["payee paid when shown", { exitShown: { at: 170000, readyAt: 46473, verdict: { verdict: "unconfirmed", hub: "idle", payee: "paid" } } }, /without both/],
+    ["payee unknown when shown", { exitShown: { at: 170000, readyAt: 46473, verdict: { verdict: "unconfirmed", hub: "idle", payee: "unknown" } } }, /without both/],
+    ["no answers when shown", { exitShown: { at: 170000, readyAt: 46473, verdict: null } }, /without both/],
+    ["shown before 120 s", { exitShown: { at: 166000, readyAt: 46473, verdict: { verdict: "ready", hub: "idle", payee: "unpaid" } } }, /before the channel was ready for 120 s/],
+    ["shown before the channel was ready", { exitShown: { at: 170000, readyAt: null, verdict: { verdict: "ready", hub: "idle", payee: "unpaid" } } }, /before the channel was ready for 120 s/],
+    ["pressed but not recorded as shown", { exitShown: null }, /without being recorded/],
+    ["record not abandoned", { state: "sent" }, /did not mark the purchase abandoned/],
+    ["record failed", { state: "failed" }, /did not mark the purchase abandoned/],
+    ["press hub busy", { pressAnswers: { hub: "busy", payee: "unpaid" } }, /fresh idle hub and unpaid payee/],
+    ["press payee paid", { pressAnswers: { hub: "idle", payee: "paid" } }, /fresh idle hub and unpaid payee/],
+    ["press answers missing", { pressAnswers: null }, /fresh idle hub and unpaid payee/],
+    ["server reports paid", { serverUnpaid: false }, /old offer unpaid/],
+    ["no fresh offer", { freshOffer: false }, /fresh offer/],
+    ["resent", { resendPressed: true, resends: 1, recordResends: 1 }, /sent again/],
+    ["resend recorded", { recordResends: 1 }, /sent again/],
+    ["second send", { sends: 1 }, /another payment/],
+    ["claim before the press", { handoffRequests: 1 }, /another channel/],
+    ["fresh purchase failed", { fresh: { bought: false, error: "Report opened not visible" } }, /fresh offer could not be bought over the same channel: Report opened not visible/],
+    ["fresh purchase not attempted", { fresh: null }, /fresh offer could not be bought/],
+    ["fresh purchase sent twice", { fresh: { ...stuckExit().fresh, sends: 2 } }, /exactly one settled payment/],
+    ["fresh purchase not settled", { fresh: { ...stuckExit().fresh, freshState: "paid" } }, /exactly one settled payment/],
+    ["fresh purchase reused the old hash", { fresh: { ...stuckExit().fresh, otherHash: false } }, /exactly one settled payment/],
+    ["old record changed after the fresh purchase", { fresh: { ...stuckExit().fresh, oldState: "settled" } }, /stuck purchase changed/],
+    ["channel not ready after the fresh purchase", { fresh: { ...stuckExit().fresh, channelReady: false } }, /not ChannelReady/],
+  ]) {
+    assert.throws(() => judgeRecovery(stuckExit(extra)), error, label);
+  }
+  assert.throws(() => judgeRecovery(seen({ state: "abandoned" })), /abandoned without the start-over press/);
+  // A start-over that was shown without confirmations fails even if the report later opened.
+  assert.throws(() => judgeRecovery(seen({ opened: true, state: "settled",
+    exitShown: { at: 170000, readyAt: 46473, verdict: { verdict: "unconfirmed", hub: "busy", payee: null } } })), /without both/);
+  // Shown with both confirmations and never pressed, then settled: still the settled verdict.
+  assert.equal(judgeRecovery(seen({ opened: true, state: "settled", exitShown: stuckExit().exitShown })), "settled and opened");
+});
+
+test("stuck in flight at the budget with no start-over fails, and says so when the hub saw nothing", async () => {
+  assert.equal(judgeRecovery(seen({ last: sample("Inflight", "0x5fd8220") })), "still in flight");
+  const report = gate({ GATE_SPEND: "1", GATE_INTERRUPT: "1" });
+  await runSpendStage(report, online, async (result) => {
+    result.verdict = "still in flight";
+    result.hubAtEnd = "idle";
+  });
+  assert.equal(summary(report).interruptionsPassed, 0);
+  assert.match(report.interruption.errors[0], /still in flight when the 300 s recovery budget ran out, the hub saw nothing in flight and no start-over was pressed/);
+});
+
+const reopenRow = (extra = {}) => ({ kind: "interrupted", readinessRetried: true, consoleBeforePay: routeLogs.length,
+  consoleErrors: [...routeLogs, ...routeLogs], consoleBeforeReopen: routeLogs.length, consoleReopenReady: 2 * routeLogs.length,
+  reopenReadinessRetried: true, ...extra });
+
+test("the reopened page's own retried readiness dry-run lines are set aside and counted, as run 49898017654 logged them", () => {
+  const result = reopenRow();
+  setAsideReadinessLogs(result);
+  assert.deepEqual(result.readinessLogs, routeLogs);
+  assert.deepEqual(result.reopenReadinessLogs, routeLogs);
+  assert.deepEqual(result.consoleErrors, []);
+  assert.equal(result.consoleBeforeReopen, 0, "the reopen index follows the removed pre-Pay lines");
+  // The not-found rule still finds the row's own lines after reopen at the shifted index.
+  const own = notFoundLines("0x" + fakeHashA);
+  const both = reopenRow({ paymentHash: fakeHashA, consoleErrors: [...routeLogs, "early error", ...routeLogs, ...own], consoleBeforePay: routeLogs.length + 1,
+    consoleBeforeReopen: routeLogs.length + 1, consoleReopenReady: 2 * routeLogs.length + 1 });
+  setAsideReadinessLogs(both);
+  setAsideNotFoundLogs(both);
+  assert.deepEqual(both.consoleErrors, ["early error"]);
+  assert.deepEqual(both.notFoundLogs, own);
+});
+
+test("reopened readiness set-aside keeps post-Pay failures, other shapes, lines after readiness or a press, and rows without a retried reopen readiness", () => {
+  const postPay = "ErrorObject { code: ServerError(-32000), message: \"Send payment error: Failed to build route, Insufficient balance: max outbound liquidity 0 is insufficient, required amount: 100000000\", data: None }";
+  // A real failure after the Pay click and before the close is never a readiness line.
+  const paid = reopenRow({ consoleErrors: [...routeLogs, postPay, ...routeLogs], consoleBeforeReopen: routeLogs.length + 1, consoleReopenReady: 2 * routeLogs.length + 1 });
+  setAsideReadinessLogs(paid);
+  assert.deepEqual(paid.consoleErrors, [postPay]);
+  // Another shape inside the reopen window still fails the session.
+  const other = "%cERROR%c crates/fiber-lib/src/fiber/channel.rs:10%c channel failed color: white";
+  const shape = reopenRow({ consoleErrors: [...routeLogs, other, ...routeLogs], consoleReopenReady: 2 * routeLogs.length + 1 });
+  setAsideReadinessLogs(shape);
+  assert.deepEqual(shape.consoleErrors, [other]);
+  // Route lines after the readiness cut-off (for example after a start-over press) still count.
+  const late = reopenRow({ consoleErrors: [...routeLogs, ...routeLogs, postPay], consoleReopenReady: 2 * routeLogs.length });
+  setAsideReadinessLogs(late);
+  assert.deepEqual(late.consoleErrors, [postPay]);
+  for (const [label, extra] of [
+    ["no retried readiness on the reopened page", { reopenReadinessRetried: false }],
+    ["readiness never seen", { consoleReopenReady: null }],
+    ["not an interrupted row", { kind: "purchase" }],
+    ["reopen unset", { consoleBeforeReopen: null }],
+    ["window reversed", { consoleReopenReady: routeLogs.length - 1 }],
+  ]) {
+    const row = reopenRow(extra);
+    setAsideReadinessLogs(row);
+    assert.deepEqual(row.consoleErrors, routeLogs, label);
+    assert.equal(row.reopenReadinessLogs, undefined, label);
+  }
+});

@@ -16,6 +16,8 @@ const store = window.localStorage;
 const PAYMENT_POLL_MS = 250;
 const SLOW_PAYMENT_AFTER_MS = 90000;
 const SLOW_PAYMENT_POLL_MS = 500;
+const STUCK_EXIT_AFTER_MS = 120000;
+const HUB_IDLE_SPAN_MS = 3000;
 const CHANNEL_POLL_MS = 500;
 const CHANNEL_POLL_FOR_MS = 10000;
 const CLAIM_ITEM = "proofdesk.channel-claim";
@@ -41,6 +43,12 @@ const state = {
   resendVerdict: new Map(), // offer id -> latest resendCheck() verdict for UI wording
   resending: new Set(), // a resend press is being checked or sent
   resent: new Set(), // sent again in this page session; never offered again until reload
+  hubStatus: new Map(), // offer id -> { status, channel, at } cached between 5 s follow() polls
+  hubIdleRun: new Map(), // offer id -> { channel, first, last }: separate hub answers, all idle
+  exit: new Set(), // stuck payments that exitCheck() found safe to set aside for a fresh offer
+  exitVerdict: new Map(), // offer id -> latest exitCheck() answer for UI wording
+  abandoning: new Set(), // a start-over press is being checked
+  abandonNotice: null, // { challengeId, price } shown once on the fresh offer after a start-over
   nodeError: null,
   receiptChannels: new Map(),
   view: 0,
@@ -728,6 +736,8 @@ async function purchaseScreen(token, challengeId, opts) {
 
   const genuine = ctx.variant === "genuine";
   ctx.reviewHash = location.hash;
+  const notice = genuine && !opts.offerId && state.abandonNotice?.challengeId === challengeId ? state.abandonNotice : null;
+  if (notice) state.abandonNotice = null;
   const original = offerHref(challengeId, ctx.offer.offer_id);
   const actions = el("div");
   const progress = el("p", { id: "payment-progress", class: "payment-progress muted small", role: "status", "aria-live": "polite", "aria-atomic": "true" });
@@ -769,6 +779,7 @@ async function purchaseScreen(token, challengeId, opts) {
   show(
     el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Work desk"), " / ", ctx.challenge.title ?? challengeId),
     el("h1", {}, genuine ? "Review and pay" : "Altered offer"),
+    notice ? el("p", { class: "notice", role: "note" }, `You started over with this fresh offer. The earlier payment stays stuck in this browser and is never sent again from here. If it ever completed later, you would have paid for two offers (about ${shannonsToCkb(notice.price)} test CKB each).`) : null,
     state.verifierError ? el("div", { class: "notice buttons" }, "The proof verifier could not load. Payment is disabled.", retryButton()) : null,
     !ctx.buyer.held || strip0x(ctx.challenge.maintainer_pubkey) !== ctx.buyer.pubkey
       ? el("p", { class: "alteration", role: "note" }, `This offer is sealed to maintainer key ${strip0x(ctx.challenge.maintainer_pubkey)}. This browser holds ${ctx.buyer.held ? "a different key" : "no key for it"}, so it cannot decrypt the report and the checks below fail. If the key is yours, load its file on the maintainer screen.`)
@@ -857,6 +868,8 @@ function sentWords(rec) {
   const id = rec.offer_id;
   if (state.resending.has(id)) return "Sending the same payment again through your channel.";
   if (state.resend.has(id)) return "Your node has no record of this payment. Your node's channel shows no money moved and nothing in flight, and the payee confirms this invoice is unpaid. You can send the same payment again, with the same invoice and payment hash.";
+  if (state.abandoning.has(id)) return "Asking the Proofdesk hub and the payee once more before starting over. Nothing is sent.";
+  if (state.exit.has(id)) return `Your node still shows this payment as stuck, but the Proofdesk hub sees nothing in flight on your channel and the payee confirms this invoice is unpaid, so the payment has not arrived. You can start over with a fresh offer. Nothing is sent when you do. The stuck attempt stays in this browser: if it ever completed later, you would have paid for two offers (about ${shannonsToCkb(rec.buyer_channel?.amount ?? 0)} test CKB each).`;
   if (state.scratch) return "This browser has a sent payment but not the payment node that sent it, so it cannot check the payment here. Nothing is sent again.";
   if (state.nodeError) return `Your payment node could not start (${state.nodeError}), so this payment cannot be checked. Nothing is sent again.`;
   if (!state.polling.has(id)) return "Checking this payment. Starting your payment node…";
@@ -868,31 +881,44 @@ function sentWords(rec) {
     if (verdict === "capped" || (rec.resends ?? 0) >= 1) return `${again}This payment has already been sent again once, so it will not be sent again.`;
     if (verdict === "no-fee-cap") return `${again}This saved payment has no recorded fee cap, so it will not be sent again.`;
   }
+  const exit = state.exitVerdict.get(id);
+  if (exit?.verdict === "confirming") return `${again}Your node still shows this payment as stuck. The Proofdesk hub sees nothing in flight on your channel; asking it again a few seconds apart before you can start over. Nothing is sent again.`;
+  if (exit?.verdict === "unconfirmed") {
+    const why = exit.hub !== "idle"
+      ? exit.hub === "busy" ? "the Proofdesk hub still sees a payment in flight on your channel" : "the Proofdesk hub could not confirm that nothing is in flight on your channel"
+      : exit.payee === "paid" ? "the payee reports this invoice as paid" : "the payee could not confirm this invoice is unpaid";
+    return `${again}Your node still shows this payment as stuck, and ${why}, so you cannot start over yet. Nothing is sent again. Keep this page open; it keeps checking.`;
+  }
   if (!rec.slow) return "Payment sent. Waiting for the payment to settle.";
   if (last?.seen === "missing") return `${again}Your node has no record of this payment, but your channel does not yet confirm that nothing is in flight. Nothing is sent again until it does.`;
   if (last?.seen === "unknown") return `${again}Your node could not report this payment's status (${last.error}). Nothing is sent again while its status is unknown.`;
   return `${again}Still waiting for settlement. Your node reports this payment as ${last?.seen ?? "pending"}, so it may still complete. Nothing is sent again while it may be in flight.`;
 }
 
-// "Send the payment again" only when resendCheck() passed; "Check payment status" once a
-// payment is slow, capped, or unconfirmed on the payee side. Neither is shown while a resend runs.
+// "Send the payment again" only when resendCheck() passed; "Start over with a fresh offer" only
+// when exitCheck() passed; "Check payment status" once a payment is slow, capped, or unconfirmed
+// on the payee side. None is shown while a resend or a start-over press runs.
 function sentButtons(ctx, rec, token) {
   if (!ctx.sentButtons) {
     ctx.resendButton = el("button", { type: "button", class: "primary", "aria-describedby": "payment-progress",
       onclick: event => resend(ctx, token, event) }, "Send the payment again");
     ctx.recheckButton = el("button", { type: "button", "aria-describedby": "payment-progress",
       onclick: event => recheckPayment(ctx, token, event) }, "Check payment status");
-    ctx.sentButtons = el("div", { class: "buttons payment-buttons" }, ctx.resendButton, ctx.recheckButton);
+    ctx.exitButton = el("button", { type: "button", class: "primary", "aria-describedby": "payment-progress",
+      onclick: event => startOver(ctx, token, event) }, "Start over with a fresh offer");
+    ctx.sentButtons = el("div", { class: "buttons payment-buttons" }, ctx.resendButton, ctx.exitButton, ctx.recheckButton);
   }
   const id = rec.offer_id;
-  const busy = state.resending.has(id);
+  const busy = state.resending.has(id) || state.abandoning.has(id);
   const capped = (rec.resends ?? 0) >= 1;
   ctx.resendButton.hidden = busy || capped || !state.resend.has(id);
   ctx.resendButton.disabled = ctx.resendButton.hidden;
   const explained = state.lastProbe.get(id)?.seen === "missing" && (capped || state.resendVerdict.has(id));
   ctx.recheckButton.hidden = busy || !ctx.resendButton.hidden || (!rec.slow && !explained) || state.scratch || !state.polling.has(id);
   ctx.recheckButton.disabled = ctx.recheckButton.hidden;
-  return ctx.resendButton.hidden && ctx.recheckButton.hidden ? null : ctx.sentButtons;
+  ctx.exitButton.hidden = busy || !state.exit.has(id) || !ctx.resendButton.hidden;
+  ctx.exitButton.disabled = ctx.exitButton.hidden;
+  return ctx.resendButton.hidden && ctx.recheckButton.hidden && ctx.exitButton.hidden ? null : ctx.sentButtons;
 }
 
 function progressView(ctx, rec) {
@@ -900,6 +926,7 @@ function progressView(ctx, rec) {
     paid: ["ok", `Your node reported a successful payment. ${rec.opening_error} Keep this purchase to check its status. While this record remains, checking status does not resend payment.`],
     failed: ["fail", `The purchase could not be completed. ${rec.error ?? "Reason unknown"}. This offer stays closed in this browser.`],
     lost: ["fail", "This tab closed before the payment was sent, and your node has no record of it. No money moved. This offer stays closed in this browser; get a fresh offer."],
+    abandoned: ["fail", "You set this payment aside after the Proofdesk hub and the payee confirmed it has not arrived. It stays stuck in this browser and is never sent again from here. This offer stays closed in this browser; get a fresh offer."],
   }[rec.state];
   const out = [el("p", { class: `verdict ${words[0]}`, role: "status" }, badge(words[0], words[0] === "ok" ? "Paid" : words[0] === "fail" ? "Failed" : "Pending"), " ", words[1])];
   if (rec.state === "paid" && !state.scratch) {
@@ -911,7 +938,7 @@ function progressView(ctx, rec) {
     } }, "Check payment status"));
   }
   if (rec.state === "paid") out.push(fiberReceipt(ctx, rec, false));
-  if (rec.state === "failed" || rec.state === "lost") out.push(el("a", { class: "button", href: `#/c/${encodeURIComponent(ctx.challengeId)}` }, "Get a fresh offer"));
+  if (rec.state === "failed" || rec.state === "lost" || rec.state === "abandoned") out.push(el("a", { class: "button", href: `#/c/${encodeURIComponent(ctx.challengeId)}` }, "Get a fresh offer"));
   return out;
 }
 
@@ -1040,7 +1067,7 @@ async function resendCheck(rec, { fresh = false } = {}) {
 async function resend(ctx, token, event) {
   const id = ctx.offer.offer_id;
   if (!trustedPress(event, ctx.resendButton) || !liveOffer(ctx, token) || state.resending.has(id) ||
-      state.resent.has(id) || !state.resend.has(id)) return;
+      state.abandoning.has(id) || state.resent.has(id) || !state.resend.has(id)) return;
   state.resending.add(id);
   state.resend.delete(id);
   ctx.repaint();
@@ -1112,6 +1139,107 @@ async function recheckPayment(ctx, token, event) {
     state.resendVerdict.delete(rec.offer_id);
   }
   if (liveOffer(ctx, token)) ctx.repaint();
+}
+
+// The server's read of the hub's own channel list for the buyer channel: "idle" (that channel is
+// ready with nothing in flight), "busy", or "unknown". Cached like payeeInvoiceStatus().
+async function hubChannelStatus(offerId, channelId, { fresh = false } = {}) {
+  const cached = !fresh ? state.hubStatus.get(offerId) : null;
+  const ttl = cached?.status === "unknown" ? PAYEE_STATUS_ERROR_POLL_MS : PAYEE_STATUS_POLL_MS;
+  if (cached?.channel === channelId && performance.now() - cached.at < ttl) return cached.status;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), PAYEE_STATUS_TIMEOUT_MS);
+  let status = "unknown";
+  try {
+    const body = await getJson(`/api/offers/${encodeURIComponent(offerId)}/hub-status?channel=${encodeURIComponent(channelId)}${fresh ? "&fresh=1" : ""}`, { signal: ac.signal });
+    if (body?.status === "idle" || body?.status === "busy") status = body.status;
+  } catch {
+    status = "unknown";
+  } finally {
+    clearTimeout(timer);
+  }
+  const at = performance.now();
+  state.hubStatus.set(offerId, { status, channel: channelId, at });
+  // Consecutive idle answers from separate requests; anything else starts the run again.
+  const run = state.hubIdleRun.get(offerId);
+  if (status === "idle" && run?.channel === channelId) run.last = at;
+  else if (status === "idle") state.hubIdleRun.set(offerId, { channel: channelId, first: at, last: at });
+  else state.hubIdleRun.delete(offerId);
+  return status;
+}
+
+// Whether a sent payment stuck in this browser's node may be set aside for a fresh offer. Only
+// when no resend was used, the funded node is connected, its one hub channel is the saved one,
+// ready, with the balance saved before paying and an offered TLC balance (the wedge: this node
+// offers a TLC), and the node has the payment as Created or Inflight or has no record of it.
+// Then the server's hub check must answer "idle" on separate requests at least 3 s apart, and its
+// payee check "unpaid". Returns { verdict: "ready" | "confirming" | "unconfirmed", hub, payee },
+// or null when a local check fails.
+async function exitCheck(rec, p, { fresh = false } = {}) {
+  const node = state.node;
+  const before = rpcQuantity(rec.buyer_channel?.balance);
+  const channelId = rec.buyer_channel?.id;
+  const status = p.known === "found" ? p.payment?.status : null;
+  if (!node || state.scratch || state.funding || !state.usable || before == null || rec.state !== "sent" ||
+      (rec.resends ?? 0) !== 0 || state.resending.has(rec.offer_id) || state.resent.has(rec.offer_id) ||
+      typeof channelId !== "string" || !/^0x[0-9a-f]{64}$/.test(channelId) ||
+      !(status === "Created" || status === "Inflight" || p.known === "missing")) return null;
+  if (!(await node.hubConnected().catch(() => false))) return null;
+  const channels = await node.hubChannels().catch(() => null);
+  const c = Array.isArray(channels) && channels.length === 1 ? channels[0] : null;
+  if (c?.channel_id !== channelId || c.state?.state_name !== "ChannelReady" || c.enabled !== true ||
+      rpcQuantity(c.local_balance) !== before) return null;
+  if (!(rpcQuantity(c.offered_tlc_balance) > 0n)) return null;
+  const hub = await hubChannelStatus(rec.offer_id, channelId, { fresh });
+  const payee = hub === "idle" ? await payeeInvoiceStatus(rec.offer_id, { fresh }) : null;
+  if (node !== state.node || state.funding || !state.usable) return null;
+  const run = state.hubIdleRun.get(rec.offer_id);
+  const steady = hub === "idle" && run?.channel === channelId && run.last - run.first >= HUB_IDLE_SPAN_MS;
+  return { verdict: hub !== "idle" || payee !== "unpaid" ? "unconfirmed" : steady ? "ready" : "confirming", hub, payee };
+}
+
+// One trusted press sets a stuck payment aside and opens a fresh offer; nothing is sent. The
+// marker is set before the first await. At the press the node is asked again, then exitCheck()
+// reads the channel and asks the hub and the payee fresh, and the hub is asked fresh once more
+// after the payee. Only synchronous checks and the "abandoned" record write run after the last
+// answer, before anything else happens.
+async function startOver(ctx, token, event) {
+  const id = ctx.offer.offer_id;
+  if (!trustedPress(event, ctx.exitButton) || !liveOffer(ctx, token) || state.abandoning.has(id) ||
+      state.resending.has(id) || state.resent.has(id) || !state.exit.has(id)) return;
+  state.abandoning.add(id);
+  state.exit.delete(id);
+  ctx.repaint();
+  const node = state.node;
+  const revision = state.channelRevision;
+  const unchanged = () => node === state.node && revision === state.channelRevision && liveOffer(ctx, token);
+  let done = null;
+  try {
+    const rec = purchases.get(store, id);
+    if (rec?.state !== "sent" || (rec.resends ?? 0) !== 0) return;
+    const p = await probe(rec.payment_hash);
+    state.lastProbe.set(id, seenOf(p));
+    if (!unchanged()) return;
+    let check = await exitCheck(rec, p, { fresh: true });
+    if (check?.verdict === "ready" && unchanged()) {
+      const hub = await hubChannelStatus(id, rec.buyer_channel.id, { fresh: true });
+      if (hub !== "idle") check = { ...check, verdict: "unconfirmed", hub };
+    }
+    if (check) state.exitVerdict.set(id, check);
+    else state.exitVerdict.delete(id);
+    const now = purchases.get(store, id);
+    if (check?.verdict !== "ready" || !unchanged() || now?.state !== "sent" || (now.resends ?? 0) !== 0 ||
+        state.resending.has(id) || state.resent.has(id)) return;
+    done = purchases.abandon(store, id);
+  } finally {
+    state.abandoning.delete(id);
+    if (!done && liveOffer(ctx, token)) ctx.repaint();
+  }
+  if (!done) return;
+  mark("paymentAbandoned");
+  state.exitVerdict.delete(id);
+  state.abandonNotice = { challengeId: ctx.challengeId, price: String(ctx.challenge.price_shannons) };
+  if (liveOffer(ctx, token)) go(`#/c/${encodeURIComponent(ctx.challengeId)}`);
 }
 
 const rpcQuantity = (value) => typeof value === "string" && /^(?:0x[0-9a-f]+|[0-9]+)$/i.test(value) ? BigInt(value) : null;
@@ -1348,6 +1476,8 @@ async function follow(offerId, onChange, { reconcile = false, ctx, token, resume
     // A resumed payment counts from page load, so a slow node start counts toward "slow".
     let t0 = resumed ? 0 : performance.now();
     let resends = purchases.get(store, offerId)?.resends;
+    // The node's stuck answer and when this page first saw it while the channel was ready.
+    let stuck = null;
     for (;;) {
       const rec = purchases.get(store, offerId);
       if (!rec || !(rec.state === "sent" || rec.state === "intent" || (rec.state === "paid" && reconcile))) break;
@@ -1384,7 +1514,7 @@ async function follow(offerId, onChange, { reconcile = false, ctx, token, resume
       } else if (rec.state === "sent") {
         // Only an explicit not-found, never Created, Inflight or a lookup error, and never once
         // a resend started in this page session. A check that a resend overtook is discarded.
-        const quiet = () => !state.resending.has(offerId) && !state.resent.has(offerId);
+        const quiet = () => !state.resending.has(offerId) && !state.resent.has(offerId) && !state.abandoning.has(offerId);
         let check = p.known === "missing" && quiet() ? await resendCheck(rec) : null;
         const now = purchases.get(store, offerId);
         if (!quiet() || now?.state !== "sent" || now.resends !== rec.resends) check = null;
@@ -1407,6 +1537,36 @@ async function follow(offerId, onChange, { reconcile = false, ctx, token, resume
           else state.resendVerdict.delete(offerId);
           changed = true;
         }
+        // Stuck: Created or Inflight, or no record while the local channel check failed. Counted
+        // from when this page's channel was ready, restarted when the answer changes or the
+        // channel drops; only after 120 s are the hub and the payee asked.
+        let stuckSeen = quiet() && state.usable && check == null &&
+          (p.known === "missing" || p.payment?.status === "Created" || p.payment?.status === "Inflight") ? seen.seen : null;
+        // Only the wedge counts: the saved channel offers a TLC balance in this node.
+        if (stuckSeen) {
+          const channels = await state.node?.hubChannels().catch(() => null);
+          const saved = Array.isArray(channels) ? channels.find((c) => c?.channel_id === rec.buyer_channel?.id) : null;
+          if (!(rpcQuantity(saved?.offered_tlc_balance) > 0n)) stuckSeen = null;
+        }
+        if (stuckSeen !== (stuck?.seen ?? null)) stuck = stuckSeen ? { seen: stuckSeen, since: performance.now() } : null;
+        const readyAt = timings.channelReady;
+        let exit = null;
+        if (stuck && readyAt != null && performance.now() - Math.max(stuck.since, readyAt) >= STUCK_EXIT_AFTER_MS) {
+          exit = await exitCheck(rec, p);
+          const after = purchases.get(store, offerId);
+          if (!quiet() || after?.state !== "sent" || after.resends !== rec.resends) exit = null;
+        }
+        if ((exit?.verdict === "ready") !== state.exit.has(offerId)) {
+          if (exit?.verdict === "ready") state.exit.add(offerId);
+          else state.exit.delete(offerId);
+          changed = true;
+        }
+        const was = state.exitVerdict.get(offerId);
+        if (exit?.verdict !== was?.verdict || exit?.hub !== was?.hub || exit?.payee !== was?.payee) {
+          if (exit) state.exitVerdict.set(offerId, exit);
+          else state.exitVerdict.delete(offerId);
+          changed = true;
+        }
       }
       if (changed) onChange();
       const slow = performance.now() - t0 >= SLOW_PAYMENT_AFTER_MS;
@@ -1421,6 +1581,10 @@ async function follow(offerId, onChange, { reconcile = false, ctx, token, resume
     state.payeeStatus.delete(offerId);
     state.resend.delete(offerId);
     state.resendVerdict.delete(offerId);
+    state.hubStatus.delete(offerId);
+    state.hubIdleRun.delete(offerId);
+    state.exit.delete(offerId);
+    state.exitVerdict.delete(offerId);
   }
 }
 

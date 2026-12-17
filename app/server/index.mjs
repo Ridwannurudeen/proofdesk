@@ -16,7 +16,7 @@ import { Catalog, validId } from "./offers.mjs";
 import { VisitorStore, PROGRAMS, VISITOR_ID, programOf, validateVisitorChallenge, verifySignature, fulfilmentStatement } from "./visitor.mjs";
 import { JobQueue, JOB_ID, validateInput } from "./jobs.mjs";
 import { RouteHealth } from "./health.mjs";
-import { PayeeStatus } from "./routes.mjs";
+import { PayeeStatus, HubChannelStatus, CHANNEL_ID } from "./routes.mjs";
 import { loadRecording } from "./recording.mjs";
 
 const TYPES = {
@@ -107,6 +107,8 @@ export async function createApp(cfg, { admin = null } = {}) {
       }
     },
   });
+  const hubStatusLimiter = new RateLimit(60, 60 * 1000);
+  const hubChannelStatus = new HubChannelStatus({ hub: new Hub(cfg.hubRpc, { timeoutMs: 2000 }), ttlMs: 2000 });
   const routeHealth = new RouteHealth({
     hub,
     statusFile: path.join(cfg.poolDir, "health.json"),
@@ -505,6 +507,20 @@ export async function createApp(cfg, { admin = null } = {}) {
       if (await researcherOnline() === false) return json(res, 200, { status: "unknown", checked_at: new Date().toISOString() });
       const fresh = url.searchParams.get("fresh") === "1";
       return json(res, 200, await payeeStatus.check(offerId, { fresh }));
+    }
+    // Whether the hub sees anything in flight on one buyer channel, for an offer whose payment
+    // looks stuck in the browser. Read-only; "idle" only on the hub's clear answer.
+    m = /^\/api\/offers\/([^/]+)\/hub-status$/.exec(p);
+    if (get && m) {
+      if (!hubStatusLimiter.take(clientKey(req, cfg.trustProxy))) return json(res, 429, { error: "too many hub status requests; try again later" });
+      const offerId = m[1];
+      const channelId = url.searchParams.get("channel");
+      if (!validId(offerId)) return json(res, 400, { error: "bad offer id" });
+      if (typeof channelId !== "string" || !CHANNEL_ID.test(channelId)) return json(res, 400, { error: "channel must be 0x and 64 lowercase hex characters" });
+      if (!catalog.readOffer(offerId)) return json(res, 404, { error: "unknown offer" });
+      if (catalog.isConsumed(offerId)) return json(res, 200, { status: "unknown", checked_at: new Date().toISOString() });
+      const fresh = url.searchParams.get("fresh") === "1";
+      return json(res, 200, await hubChannelStatus.check(channelId, { fresh }));
     }
 
     if (post && p === "/api/handoff") {
