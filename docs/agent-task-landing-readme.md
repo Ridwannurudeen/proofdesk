@@ -1,0 +1,38 @@
+# Task for the second agent: landing page reorder and README refresh (Proofdesk)
+
+Repo: the proofdesk repository (your clone), branch build/proofdesk-v1. Another builder is working on other files in the same repository right now, so follow the file boundaries below exactly. Work on a new branch named landing-readme-wip created from the current tip of build/proofdesk-v1. Commit your work there with a plain descriptive message (no attribution lines, no co-author lines) and push ONLY that branch. Never push or commit to build/proofdesk-v1 or main. Do not deploy, SSH, run live tests or spend. Never `git add -A`, `git stash`, `git checkout -- <file>` or reformat a whole file (if a formatter runs, restore only your own file and reapply your lines).
+
+Owner rules for all copy and code: no AI, tool, model or agent names anywhere; no em dashes or en dashes in user-facing text; never the word "guaranteed"; do not claim anything not observed; no claims about who the buyer is beyond what the product does (the owner writes the pitch sentence herself, do not invent a buyer, a bounty program, funding, or any maintainer quote); never publish or paraphrase the private maintainer replies. Read every file first, match the existing style, minimal diffs. Never weaken a test; say which tests you changed and why.
+
+## Files you may edit
+app/web/index.html, app/web/js/landing.js, app/web/css/landing.css, README.md, and tests that assert landing text: app/test/ui/run.mjs (landing steps only), app/test/ui/v2.mjs, app/test/ui/first-load.mjs, deploy/judge-review.test.mjs, deploy/fallback.test.mjs, deploy/rehearsal.test.mjs, plus deploy/build-judge-review.mjs and deploy/build-fallback.mjs ONLY if their output copies landing text (check with grep; if they embed it, update and keep their pinned-bytes checks passing by following how those tests pin).
+## Files you must NOT touch (the other builder owns them)
+app/web/js/app.js, app/web/js/purchases.js, app/web/js/node.js, app/server/**, app/test/ui/sol7.mjs, app/test/e2e/**, app/test/unit/**, docs/SPEC.md, docs/how-it-works.md, deploy/gate.md.
+
+## 1. Landing page reorder (app/web/index.html and its assets)
+Today the landing page opens on "Would you ship this release?" with a made-up inventory export sample that starts no node, and the real testnet purchase is below. Reverse the front door:
+- Lead with the real product. Hero: the hook from docs/SPEC.md lines 3-4, used as written: "Fiber's tutorials let you pay blind for a file, or pay after a middleman checks it. Proofdesk lets you check it yourself, unseen, then pay." One primary button straight to the sealed Molecule report on the work desk (find how the work desk links to a challenge: the route is `/app#/c/molecule-117`; confirm in app/web/js/app.js by reading, do not edit it). A secondary link to the work desk.
+- Keep the rule that the landing page starts NO Fiber node and spends nothing (the first-load and v2 tests pin that); the button only links.
+- State plainly what is true and observed, no more: hosted testnet purchases passed on desktop, phone and throttled phone on 16 December 2026 (3 of 3, automated gate), using test CKB, a funded channel handed to the buyer and a shared demo setup. Replace the paragraph that says "A separate lab run used two native Fiber nodes on a disposable local chain ... This page does not run that checkout." with this true statement. Say what is mocked: testnet only, shared demo key, stock proofs made in advance.
+- Move the inventory sample (the offline verify exhibit) and the standalone practice link below the real flow, or keep them as a clearly labelled "Try the check offline, no wallet" section. Keep landing.js behaviour and its tests working.
+- Name Fiber and CKB in the page title and meta description. Remove the words "release lead(s)", "fund" and "funding" from the landing page. Use one word, "reproducer", where the page now says "regression evidence" or "regression" (title, footer, headings); keep it accurate: a reproducer is the failing case, the proof shows it fails on the old code and passes on the fix.
+- Keep the honest limits section; add one line: a payment interrupted by closing the tab can stay in flight, so keep the tab open until the report opens (do not claim anything about recovery).
+- Keep accessibility, the skip link, reduced-motion handling, mobile layout and the 21-request first-load budget intact.
+
+## 2. README refresh (README.md only)
+- Add a short "For judges" section at the top: the two-minute path (open the site, open the Molecule report, check, pay 1 test CKB, the report opens), where Fiber is used, what is mocked, and how the code is available to judges (say only: "provided privately on request" unless the file already states otherwise).
+- Fix the stale evidence table: it says hosted purchases "remain unmeasured on this build". Replace with the dated results: 16 December 2026, commit a6789f3, hosted gate: 20 of 20 read sessions and 3 of 3 purchases (desktop, phone, throttled phone); first-screen times 1,158 / 1,480 / 2,382 ms; offer checks 4,163 / 5,275 / 37,427 ms. And the honest line: the interrupted-payment test failed twice on 16 December (payment left in flight after the tab was reopened); a fix is built but unproven live. Read the existing README first and keep its structure.
+
+## Verify (run, do not skip), from app/
+npm run test:ui, node test/ui/v2.mjs, node test/ui/first-load.mjs, npm run test:payment-consent (only to confirm you broke nothing), npm test; from the repo root: node --test deploy/fallback.test.mjs deploy/deploy.test.mjs deploy/rehearsal.test.mjs deploy/judge-review.test.mjs deploy/notices.test.mjs. Baselines: test:ui 36/36, v2 22/22, first-load 20 requests cold and warm, consent 21/21, npm test 121 (the other builder may add some), deploy 39 pass 1 skipped. Take screenshots with the existing UI harness if easy and look at desktop and 375 px phone. Then `git diff` your files: no 64-hex strings, no tool names, no dashes in copy.
+
+## Final report (plain text)
+Per item: what changed (file and line), the new landing structure top to bottom, tests changed and why, suite counts before and after, anything you could not verify. Commit to landing-readme-wip, push that branch, and give the final commit hash.
+
+## Addendum (read before writing any landing copy): the claim you may make
+The owner's updated audit narrows what the page may say. Use ONLY this description of the product, in this order, in the owner's plain style:
+1. A team posts a test on a pinned commit and a reward (the signed rule and a fixed price come first).
+2. Anyone can prove they hold an input that makes the test fail, without showing it; the buyer checks that proof in the browser BEFORE paying, without paying.
+3. Paying over Fiber then opens the input (the payment secret is the key to the sealed report).
+Never write: that this is faster than reading a report, that it speeds up triage or QA, that it judges severity, scope or novelty, that any bounty program, maintainer, fund or company has agreed to use it or wants it, that "the app never pays twice" (a stuck attempt could in theory complete late), or anything about who the buyer is. Never write "sealed until you pay" or similar without the ordering above (the rule and reward are published first, and the proof is checkable before paying). Both stock reports cover bugs already fixed upstream, so nothing live is held back; you may say so. Do not mention bounty programs at all except as the generic word "reward".
+Also: "reproducer" means the failing input; the sealed report IS that input, and the proof binds it to the rule.
