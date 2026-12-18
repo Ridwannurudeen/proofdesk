@@ -97,7 +97,7 @@
   box-shadow: 0 .45rem 1.65rem #0005;
 }
 .exhibit-heading { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: .35rem .7rem; }
-.exhibit-heading h3 { margin: .12rem 0 0; font-size: clamp(1.05rem,2.4vw,1.35rem); line-height: 1.22; font-weight: 600; color: var(--ink); text-wrap: initial; }
+.exhibit-heading h3 { margin: .12rem 0 0; font-size: clamp(1.05rem,2.4vw,1.35rem); line-height: 1.22; font-weight: 600; color: var(--receipt-ink); text-wrap: initial; }
 .exhibit-index, .sample-type { margin: 0; font: 400 .73rem/1.35 var(--mono); color: var(--receipt-muted); }
 .sample-type { border: 1px solid var(--receipt-rule); padding: .18rem .35rem; border-radius: .25rem; }
 .exhibit-context { color: var(--receipt-muted); font-size: .88rem; margin: .55rem 0 .7rem; }
