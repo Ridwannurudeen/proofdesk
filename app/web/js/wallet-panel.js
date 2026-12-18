@@ -5,14 +5,15 @@
 // separate press on the review page.
 import { parseDocument } from "/vendor-bundle/yaml.js";
 import { KEYS_ITEM } from "./state-transfer.js";
-import { el, fill, shannonsToCkb, strip0x } from "./util.js";
+import { el, fill, shannonsToCkb, strip0x, sleep } from "./util.js";
 import { FUNDING_SHANNONS, walletFacts, lockCellDeps, scriptJson, signWalletFunding } from "./wallet.js";
 
 const WALLET_KEYS_ITEM = "proofdesk.wallet-keys";
 const ckb = (shannons) => `${shannonsToCkb(shannons)} CKB`;
 const FAUCET = "https://faucet.nervos.org/";
-// JoyID signs in a popup that answers through window.opener. This page is cross-origin
-// isolated (fiber-js needs it), which cuts that link, so JoyID is not offered here.
+// JoyID signs in a popup window that reports back to this page by postMessage. This page is
+// cross-origin isolated (fiber-js needs COOP same-origin), which severs a cross-origin popup
+// from its opener, so JoyID is not offered here.
 const UNUSABLE = new Set(["JoyID Passkey"]);
 
 // The pool fill tool's external-funding open (BuyerNode.openSponsored), with the wallet's lock as
@@ -42,13 +43,15 @@ export async function openWalletFunded(node, shannons, lock, cellDeps, sign) {
 // WALLET_KEYS_ITEM (a retry reuses them and their database) and become the node's keys only
 // once the wallet has signed, just before the funding tx is submitted. Any failure before that
 // restarts the read-only node, so pool setup stays available. An error after it carries
-// `committed`: the funding may be on its way, and the node watcher keeps checking.
+// `committed` (and `submitted` once the node took the signed tx): the funding may be on its
+// way, so the node keeps its keys and the node watcher keeps checking.
 function fundFromWallet(app, ccc, signer, facts, onStage) {
   const { state, store } = app;
   app.mark("channelPreparationStarted");
   state.funding = Promise.resolve().then(async () => {
     let replaced = false;
     let committed = false;
+    let submitted = false;
     try {
       onStage("Reading what your wallet's lock needs…");
       const cellDeps = await lockCellDeps(ccc, signer, facts.lock);
@@ -78,13 +81,14 @@ function fundFromWallet(app, ccc, signer, facts, onStage) {
           committed = true;
           return signed;
         });
+        submitted = true;
         onStage("Channel opening. Waiting for the funding transaction to confirm on CKB testnet…");
         await app.connectChannel(node);
       } finally {
         if (committed) app.watchNode(node); // The node watcher retries failed readiness checks.
       }
     } catch (e) {
-      if (committed) throw Object.assign(e, { committed });
+      if (committed) throw Object.assign(e, { committed, submitted });
       if (!replaced) throw e;
       const failed = state.node;
       state.nodeStarted = (async () => {
@@ -146,6 +150,7 @@ export async function walletPanel(box, app) {
     let facts;
     try {
       await signer.connect();
+      if (signer instanceof ccc.SignerDummy) throw new Error(`${name} is not installed in this browser. Install it, then reload this page`);
       if (!(await signer.isConnected())) throw new Error(`${name} is not connected on CKB testnet. Switch it to CKB testnet and try again`);
       facts = await walletFacts(ccc, signer);
       if (!facts.address.startsWith("ckt1")) throw new Error(`${name} gave an address that is not on CKB testnet`);
@@ -172,16 +177,23 @@ export async function walletPanel(box, app) {
 
   async function open(signer, facts, sign) {
     sign.disabled = true;
+    const ready = "Ready. Your channel to the Proofdesk hub is funded from your wallet. Paying is a separate step.";
     try {
       await fundFromWallet(app, ccc, signer, facts, say);
-      say("Ready. Your channel to the Proofdesk hub is funded from your wallet. Paying is a separate step.");
-      sign.hidden = true;
+      say(ready);
+      sign.remove();
     } catch (e) {
-      if (e.committed) say(`The signed funding was handed to your node, but the channel is not ready yet (${e.message}). The page keeps checking; Pay stays off until the channel is ready. No payment was sent.`);
-      else {
+      if (!e.committed) {
         say(`No channel was opened: ${e.message}. Nothing was paid.`);
         sign.disabled = false;
+        return;
       }
+      sign.remove();
+      if (e.submitted) say(`The funding transaction was sent, but the channel is not ready yet (${e.message}). The page keeps checking; Pay stays off until the channel is ready. No payment was sent.`);
+      else say(`Your wallet signed the funding, but your node could not hand it to the network (${e.message}). This browser keeps the channel's node keys and keeps checking; Pay stays off. If your wallet balance does not drop, nothing was sent; for a sponsored channel instead, open this page in a new private window. No payment was sent.`);
+      // The node watcher keeps checking readiness; say so here when it succeeds.
+      while (!app.state.usable) await sleep(1000);
+      say(ready);
     }
   }
 

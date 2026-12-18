@@ -29,7 +29,9 @@ const node = `const f=window.paymentFixture;
         },
         getDefaultConfig:()=>"inert config",
         async abandonChannel(p) {f.abandoned.push(p.channel_id);},
-        async submitSignedFundingTx(p) {f.submitted++;return {channel_id:p.channel_id,funding_tx_hash:"0xinert"};},
+        async submitSignedFundingTx(p) {
+          if (f.submitFails) throw Error("submit refused");
+          f.submitted++;return {channel_id:p.channel_id,funding_tx_hash:"0xinert"};},
       };
     }
     async start(opts) {f.starts.push(opts?.prefix?.startsWith("/scratch-") ? "scratch" : "wallet");}
@@ -66,7 +68,7 @@ const wallet = `const f=window.paymentFixture;
     return {inert:"signed"};
   };`;
 const ccc = `const f=window.paymentFixture;
-  class SignerDummy {}
+  class SignerDummy {async connect() {f.linksOpened++;}}
   const signer={connect:async()=>{f.connects++;},isConnected:async()=>f.onTestnet};
   export const ccc={SignerDummy,ClientPublicTestnet:class {},SignersController:class {
     async refresh(client,onUpdate) {f.listed++;onUpdate([{name:"JoyID Passkey",signers:[{name:"CKB",signer}]},{name:"Test Wallet",signers:[{name:"CKB",signer}]},{name:"Other Wallet",signers:[{name:"EVM",signer:new SignerDummy()}]}]);}
@@ -99,7 +101,7 @@ before(async () => {
 });
 after(async () => browser?.close());
 
-async function fixture(t, { balance = 30000000000n, onTestnet = true, rejectSign = false, neverOpens = false, holdSign = false } = {}) {
+async function fixture(t, { balance = 30000000000n, onTestnet = true, rejectSign = false, neverOpens = false, holdSign = false, submitFails = false } = {}) {
   const ctx = await browser.newContext({ offline: true, serviceWorkers: "block", viewport: { width: 1100, height: 920 } });
   const errors = [];
   const extra = [];
@@ -113,7 +115,7 @@ async function fixture(t, { balance = 30000000000n, onTestnet = true, rejectSign
   });
   page.on("pageerror", e => errors.push(e.message));
   page.setDefaultTimeout(4000);
-  await ctx.addInitScript(({ balance, onTestnet, rejectSign, neverOpens, holdSign }) => {
+  await ctx.addInitScript(({ balance, onTestnet, rejectSign, neverOpens, holdSign, submitFails }) => {
     const gate = () => {
       let release;
       const promise = new Promise(ok => {release=ok;});
@@ -122,10 +124,10 @@ async function fixture(t, { balance = 30000000000n, onTestnet = true, rejectSign
     const signGate = gate();
     if (!holdSign) signGate.release();
     window.paymentFixture = {
-      gate, ready:gate(), signGate, prepared:false, starts:[], stops:0, opens:[], abandoned:[], signRequests:[], submitted:0, signed:0, sends:0, connects:0, listed:0,
-      address:"ckt1-inert-address", balance:BigInt(balance), onTestnet, rejectSign, neverOpens,
+      gate, ready:gate(), signGate, prepared:false, starts:[], stops:0, opens:[], abandoned:[], signRequests:[], submitted:0, signed:0, sends:0, connects:0, listed:0, linksOpened:0,
+      address:"ckt1-inert-address", balance:BigInt(balance), onTestnet, rejectSign, neverOpens, submitFails,
     };
-  }, { balance: String(balance), onTestnet, rejectSign, neverOpens, holdSign });
+  }, { balance: String(balance), onTestnet, rejectSign, neverOpens, holdSign, submitFails });
   await ctx.route("**/*", async r => {
     const req = r.request();
     const url = new URL(req.url());
@@ -193,6 +195,9 @@ test("the wallet option loads nothing until pressed and sits beside channel setu
   assert.deepEqual(walletFiles.filter(p => !loaded.includes(p)), [], "the press loads the panel, the funding logic and the wallet library");
   assert.ok(await page.getByRole("button", { name: "Get Other Wallet" }).isVisible());
   assert.equal(await page.getByRole("button", { name: /JoyID/ }).count(), 0, "a popup wallet cannot answer a cross-origin isolated page");
+  await page.getByRole("button", { name: "Get Other Wallet" }).click();
+  await page.getByText("Wallet not ready: Other Wallet is not installed in this browser. Install it, then reload this page. Nothing was signed or paid.").waitFor();
+  assert.equal(await page.evaluate(() => window.paymentFixture.linksOpened), 1);
 });
 
 test("a wallet-funded channel: amounts first, a separate sign press, Pay off until ready and then its own press", async t => {
@@ -273,15 +278,36 @@ test("a rejected signature opens nothing, keeps no keys and leaves sponsored set
   assert.equal(await sends(fx), 0);
 });
 
-test("a channel that never opens keeps Pay off and sends nothing", async t => {
+test("a channel slow to open keeps Pay off, sends nothing, and the panel says Ready once it opens", async t => {
   const { page, fx, pay, fundButton, progress } = await fixture(t, { neverOpens: true });
   await page.clock.install();
   await fundButton.click();
   await page.getByRole("button", { name: "Test Wallet (CKB)" }).click();
   await page.getByRole("button", { name: "Sign and open a 200 CKB channel" }).click();
-  await page.getByText(/The signed funding was handed to your node, but the channel is not ready yet \(the channel is not usable: no ready channel\)/).waitFor();
+  await page.getByText(/^The funding transaction was sent, but the channel is not ready yet \(the channel is not usable: no ready channel\)/).waitFor();
   await page.clock.runFor(15000);
   assert.equal(await pay.isDisabled(), true);
   assert.match(await progress.textContent(), /Waiting for your payment channel to be ready/);
+  assert.equal(await sends(fx), 0);
+  await fx(() => { window.paymentFixture.neverOpens = false; window.paymentFixture.ready.release(); });
+  await page.clock.runFor(7000);
+  await page.getByText(/^Ready\. Your channel to the Proofdesk hub is funded from your wallet/).waitFor();
+  assert.equal(await pay.isEnabled(), true);
+  assert.equal(await sends(fx), 0, "the channel opening does not pay");
+});
+
+test("a submit that fails after signing keeps the node keys, says what happened and sends nothing", async t => {
+  const { page, stats, fx, pay, setup, fundButton } = await fixture(t, { submitFails: true });
+  await fundButton.click();
+  await page.getByRole("button", { name: "Test Wallet (CKB)" }).click();
+  await page.getByRole("button", { name: "Sign and open a 200 CKB channel" }).click();
+  await page.getByText(/^Your wallet signed the funding, but your node could not hand it to the network \(submit refused\)\. This browser keeps the channel's node keys/).waitFor();
+  const f = await fx(() => ({ keys: localStorage.getItem("proofdesk.keys"), funder: localStorage.getItem("proofdesk.channel-funder"), pending: window.paymentFixture.signRequests[0].pending, abandoned: window.paymentFixture.abandoned }));
+  assert.ok(f.keys && f.keys === f.pending, "the keys that may control the funding are kept");
+  assert.deepEqual([f.funder, f.abandoned], ["wallet", []]);
+  assert.equal(await page.getByRole("button", { name: /^Sign and open/ }).isVisible(), false, "no second signature is asked for");
+  assert.equal(await setup.isVisible(), false);
+  assert.equal(await pay.isDisabled(), true);
+  assert.equal(stats.claims, 0);
   assert.equal(await sends(fx), 0);
 });
