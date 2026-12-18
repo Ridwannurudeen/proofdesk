@@ -22,6 +22,7 @@ const CHANNEL_POLL_MS = 500;
 const CHANNEL_POLL_FOR_MS = 10000;
 const CLAIM_ITEM = "proofdesk.channel-claim";
 const CHANNEL_CLOSED_ITEM = "proofdesk.channel-closed";
+const FUNDER_ITEM = "proofdesk.channel-funder";
 let sessionReady;
 let nodeModule;
 let timings = window.__pdTimings = {};
@@ -211,6 +212,21 @@ async function setupForOffer(ctx, token, event) {
   }
 }
 
+// The optional second way to a channel: the visitor's own CKB testnet wallet funds it. All of
+// it lives in wallet-panel.js and wallet.js, loaded on the first press only; it gets the same
+// node, readiness and status helpers that prepareChannel uses.
+const mayFundFromWallet = (ctx, token) => maySetUp(ctx, token) && !store.getItem(CLAIM_ITEM);
+
+async function openWalletPanel(ctx, token, event) {
+  if (!trustedPress(event, ctx.walletButton) || !mayFundFromWallet(ctx, token)) return;
+  ctx.walletOpen = true;
+  const { walletPanel } = await import("./wallet-panel.js");
+  walletPanel(ctx.walletRow, {
+    state, store, nodeModule, scratchKeys, startNode, connectChannel, watchNode, mark, funderItem: FUNDER_ITEM,
+    pressed: (press, button) => trustedPress(press, button) && mayFundFromWallet(ctx, token),
+  });
+}
+
 function updateChannelState(usable, spendable = 0n) {
   if (state.usable !== usable || state.spendable !== spendable) state.channelRevision++;
   state.usable = usable;
@@ -249,7 +265,7 @@ const maxFeeFor = (price) => maxFeeShannons(price, state.cfg?.hubFeePpm ?? 0);
 
 function refreshNodeStatus() {
   if (state.usable && state.hubClosed) setNodeStatus("fail", "The Proofdesk hub reports your payment channel closed. Route checks stopped.");
-  else if (state.usable) setNodeStatus("ok", `Ready. Your node has a channel to the Proofdesk hub with ${ckb(state.spendable)} to spend (testnet, funded by the operator).`);
+  else if (state.usable) setNodeStatus("ok", `Ready. Your node has a channel to the Proofdesk hub with ${ckb(state.spendable)} to spend (testnet, ${store.getItem(FUNDER_ITEM) === "wallet" ? "funded from your wallet" : "funded by the operator"}).`);
   else setNodeStatus("fail", "Disconnected from the hub. Reconnecting…");
   state.repaintPay?.();
 }
@@ -768,6 +784,10 @@ async function purchaseScreen(token, challengeId, opts) {
     if (progress.textContent !== words) progress.textContent = words;
     progress.hidden = !words;
     payBox.querySelector(".payment-fallback")?.remove();
+    if (ctx.walletRow) {
+      if (!ctx.walletRow.isConnected) payBox.append(ctx.walletRow);
+      ctx.walletRow.hidden = Boolean(current) || (!ctx.walletOpen && (controls !== ctx.paymentButtons || ctx.setupButton.hidden));
+    }
     if (fallback) payBox.append(fallback);
   };
   paintPay();
@@ -839,7 +859,7 @@ function paymentTerms(amount) {
   return el("section", { class: "payment-terms", "aria-labelledby": "payment-terms-title" },
     el("h2", { id: "payment-terms-title" }, "Payment terms"),
     el("dl", {}, term("Report bounty", price), term("Routing fee cap", fee), term("Maximum payment", price + fee)),
-    el("p", { class: "small muted" }, "Sponsored testnet CKB."),
+    el("p", { class: "small muted" }, store.getItem(FUNDER_ITEM) === "wallet" ? "Testnet CKB from your own wallet's channel." : "Sponsored testnet CKB."),
   );
 }
 
@@ -877,6 +897,8 @@ function payControls(ctx, rec, token) {
     ctx.payButton = el("button", { type: "button", class: "primary", "aria-describedby": "payment-progress",
       onclick: event => pay(ctx, token, event) }, `Pay ${ckb(price)} & open`);
     ctx.paymentButtons = el("div", { class: "buttons payment-buttons" }, ctx.setupButton, ctx.payButton);
+    ctx.walletButton = el("button", { type: "button", class: "link", onclick: event => openWalletPanel(ctx, token, event) }, "Fund with my own wallet");
+    ctx.walletRow = el("div", { class: "small" }, el("p", {}, ctx.walletButton, " (a CKB testnet wallet instead of a sponsored channel)"));
   }
   // A closed channel disables paying and setup only on an offer with no purchase record in this
   // browser; a purchase in flight or settled keeps its own controls and report.
@@ -889,6 +911,7 @@ function payControls(ctx, rec, token) {
   if (showActions) {
     ctx.setupButton.hidden = !ctx.passed || Boolean(rec) || ctx.paying || !state.scratch || hasPurchase || Boolean(routeProblem);
     ctx.setupButton.disabled = ctx.setupButton.hidden || !maySetUp(ctx, token);
+    ctx.walletButton.disabled = ctx.setupButton.disabled || !mayFundFromWallet(ctx, token);
     ctx.payButton.disabled = Boolean(reason) || !liveOffer(ctx, token);
   }
   const sentControls = rec?.state === "sent" ? sentButtons(ctx, rec, token) : null;

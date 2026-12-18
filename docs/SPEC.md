@@ -202,6 +202,15 @@ report. The proof covers only the old revision.
   allocation. The browser can claim a channel while reviewing a verified offer, before
   payment. It imports the prepared node's IndexedDB state. Never run two copies of one
   exported state.
+- Optional wallet funding (18 Dec): beside channel setup, "Fund with my own wallet" lets the
+  visitor fund the channel from their own CKB testnet wallet through CCC instead of the pool.
+  It is available exactly when channel setup is (a verified genuine offer, no purchase record,
+  no pending pool claim, no setup in progress). Its files load only on that press. The page
+  shows the address, balance, the 200 CKB funding and the amount needed before a separate sign
+  press; a wrong network, too little CKB, a rejected signature or a refused transaction stop
+  with nothing signed or opened and setup still offered. Until the readiness checks pass, Pay
+  stays off; a ready channel never pays by itself, and every payment rule above applies unchanged.
+  The node status names the funding source.
 - Known Fiber issues to design around: #1791 (a 14 to 30 s disconnect force-closes a
   channel), #1742 (HTTP 429 under concurrent payments). Use two channel pairs, a payment
   queue, a self-payment health check, and a clearly labelled "recorded run" if live fails.
