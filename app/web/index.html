@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Proofdesk lets release leads check a contributor report against one agreed release rule before choosing what to fund.">
-  <title>Proofdesk | Verify regression evidence before paying</title>
+  <meta name="description" content="Proofdesk lets you check, in your browser, a proof that a sealed reproducer breaks a signed rule, then pay for it over the Fiber Network on CKB testnet.">
+  <title>Proofdesk | Check a reproducer before paying, over Fiber on CKB</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23f3eadf'/%3E%3Cpath d='M8 11v14h13' fill='none' stroke='%231b1a17' stroke-width='2.5'/%3E%3Cpath d='M12 7h12v14H12z' fill='none' stroke='%231b1a17' stroke-width='2.5'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/css/proofdesk.css">
   <link rel="stylesheet" href="/css/review-desk.css">
@@ -17,16 +17,22 @@
   <header class="landing-header">
     <a class="brand" href="/">Proofdesk</a>
     <nav aria-label="Proofdesk navigation">
-      <a href="#evidence">The example</a>
       <a href="#how">How it works</a>
+      <a href="#evidence">Try offline</a>
       <a class="portal" href="/app">Work desk</a>
     </nav>
   </header>
   <main id="main">
     <section class="launch" aria-labelledby="landing-title">
       <div class="launch-lead">
-        <h1 id="landing-title">Would you ship this release?</h1>
-        <p>For release leads reviewing an outside report when CI misses a specific check. Verify the evidence before deciding what to fund.</p>
+        <p class="launch-kicker">Fiber's tutorials let you pay blind for a file, or pay after a middleman checks it.</p>
+        <h1 id="landing-title">Proofdesk lets you check it yourself, unseen, then pay.</h1>
+        <p>A reproducer is the failing input. Check the proof that it breaks a signed rule, then pay 1 test CKB over Fiber to open it.</p>
+        <div class="launch-actions">
+          <a class="button primary launch-primary" href="/app#/c/molecule-117">Open the sealed Molecule report</a>
+          <a class="launch-cta" href="/app">Open the work desk <span aria-hidden="true">↗</span></a>
+        </div>
+        <p class="launch-note">CKB testnet only. This page starts no Fiber node and spends nothing. Both stock reports cover bugs already fixed upstream, so nothing live is held back.</p>
       </div>
       <svg class="launch-art art-ledger" viewBox="0 0 250 242" aria-hidden="true" focusable="false">
         <path class="art-trace" d="M7 208h39l26-25h42l17-19h104M24 221h110l16-15h72"/>
@@ -46,9 +52,49 @@
         <path class="art-fold" d="m49 145 22 26m-26-14 14 17m60 31 25-11"/>
         <circle class="art-signal" cx="207" cy="115" r="3"/>
       </svg>
+      <nav class="launch-trail" aria-label="Explore Proofdesk">
+        <a href="#how">How it works</a>
+        <a href="#tested">What we tested</a>
+        <a href="#limits">Proof limits</a>
+        <a href="#evidence">Try the check offline</a>
+      </nav>
+    </section>
+    <section class="mechanism" id="how" aria-labelledby="mechanism-title">
+      <div class="mechanism-lead">
+        <h2 id="mechanism-title">Check one claim.<br>Then decide.</h2>
+        <p>The proof shows that the sealed reproducer breaks the rule on the old code. After it opens, you can replay it on the fixed code.</p>
+      </div>
+      <ol class="mechanism-details">
+        <li><strong>The rule and the reward come first.</strong> A team posts a test on a pinned commit and a reward. The signed rule and a fixed price are published before any offer.</li>
+        <li><strong>Check before paying.</strong> Anyone can prove they hold an input that makes the test fail, without showing it. You check that proof in your browser without paying.</li>
+        <li><strong>Paying over Fiber opens the input.</strong> The payment secret, with your maintainer key, opens the sealed report.</li>
+      </ol>
+    </section>
+    <section class="tested" id="tested" aria-labelledby="tested-title">
+      <h2 id="tested-title">What we tested</h2>
+      <dl class="tested-details">
+        <div>
+          <dt>Hosted purchases</dt>
+          <dd>On 16 December 2026 an automated check bought reports on the hosted testnet site in a desktop browser, an emulated phone and an emulated throttled phone. All 3 of 3 purchases passed. It used test CKB, a preloaded channel handed to the buyer and a shared demo setup.</dd>
+        </div>
+        <div>
+          <dt>Interrupted payment</dt>
+          <dd>A test that closes the tab mid-payment failed twice on 16 December 2026: the payment was left in flight. A recovery fix is built but not yet proven on the hosted site.</dd>
+        </div>
+        <div>
+          <dt>What is mocked</dt>
+          <dd>Testnet only. The stock reports share a demo maintainer key. Their proofs were made in advance.</dd>
+        </div>
+      </dl>
+    </section>
+    <section class="offline-check" aria-labelledby="offline-title">
+      <div class="offline-lead">
+        <h2 id="offline-title">Try the check offline, no wallet</h2>
+        <p>A made-up inventory sample, separate from Fiber. It checks a signed public fixture and reruns three checks in your browser. You can also open the <a href="/rehearsal.html">standalone practice</a>.</p>
+      </div>
       <section id="evidence" class="launch-exhibit" aria-labelledby="example-title">
         <header class="exhibit-heading">
-          <div><p class="exhibit-index">Release QA sample</p><h2 id="example-title">Inventory export undercounts stock</h2></div>
+          <div><p class="exhibit-index">Release QA sample</p><h3 id="example-title">Inventory export undercounts stock</h3></div>
           <span class="sample-type">Synthetic</span>
         </header>
         <p class="exhibit-context">Two depots carry the same item. The old export drops one depot’s 9 units.</p>
@@ -75,30 +121,9 @@
         <p class="exhibit-disclosure">This verifies a public fixture, then runs the checks in your browser. The sample has no wallet, payment or sealed material.</p>
         <noscript><p class="exhibit-disclosure">Enable JavaScript to check the fixture, or open the <a href="/rehearsal.html">separate wording practice</a>.</p></noscript>
       </section>
-      <nav class="launch-trail" aria-label="Explore Proofdesk">
-        <a href="#how">What we tested</a>
-        <a href="#limits">Proof limits</a>
-        <a class="launch-cta" href="/app">Open the work desk <span aria-hidden="true">↗</span></a>
-      </nav>
-    </section>
-    <section class="mechanism" id="how" aria-labelledby="mechanism-title">
-      <div class="mechanism-lead">
-        <h2 id="mechanism-title">Check one claim.<br>Then decide.</h2>
-        <p>Keep CI as the first line. Use a focused report when a release question is still unanswered.</p>
-      </div>
-      <dl class="mechanism-details">
-        <div>
-          <dt>Check here</dt>
-          <dd>Verify the fixed public fixture, then see which agreed checks the old and revised exports pass. No wallet or payment is needed.</dd>
-        </div>
-        <div>
-          <dt>Tested separately</dt>
-          <dd>A separate lab run used two native Fiber nodes on a disposable local chain. The lab released the fixed sample report after both nodes confirmed the same payment. This page does not run that checkout.</dd>
-        </div>
-      </dl>
     </section>
     <section class="land-faq" id="limits" aria-labelledby="limits-title">
-      <div><h2 id="limits-title">Before you try it</h2><p>The public sample, the local Fiber run and the testnet desk are separate.</p></div>
+      <div><h2 id="limits-title">Before you try it</h2><p>The offline sample and the testnet desk are separate.</p></div>
       <div class="land-questions">
         <details>
           <summary>Do I need a wallet to check the sample?</summary>
@@ -112,17 +137,21 @@
           <summary>Does setting up a payment channel pay for a report?</summary>
           <p>No. Setup prepares a channel. Payment is a separate confirmation in the testnet app using test CKB.</p>
         </details>
+        <details>
+          <summary>Can I close the tab while it pays?</summary>
+          <p>A payment interrupted by closing the tab can stay in flight. Keep the tab open until the report opens.</p>
+        </details>
       </div>
     </section>
     <section class="land-close" aria-labelledby="land-close-title">
-      <div><h2 id="land-close-title">Review the evidence first.</h2><p>Explore the separate testnet desk, or check a signed wording example offline.</p></div>
+      <div><h2 id="land-close-title">Check the proof first.</h2><p>Explore the testnet desk, or check a signed wording example offline.</p></div>
       <div class="land-close-links"><a class="button" href="/app">Explore the testnet desk</a><a href="/rehearsal.html">Standalone practice</a></div>
     </section>
   </main>
 
   <footer class="landing-footer">
     <a class="brand" href="/">Proofdesk</a>
-    <span>Regression evidence for software maintainers.</span>
+    <span>Check a reproducer before paying, over Fiber on CKB testnet.</span>
   </footer>
 </body>
 </html>

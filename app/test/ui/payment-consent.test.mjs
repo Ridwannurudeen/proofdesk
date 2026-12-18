@@ -466,10 +466,17 @@ test("the lightweight home still resumes an existing intent without resending", 
 test("the public landing page explains the product and checks the public sample without app startup", async t => {
   for (const width of [320,375,1440]) {
     const {page,stats,signals} = await fixture(t,{width,mobile:width<500,entry:"/"});
-    await page.getByRole("heading",{level:1,name:"Would you ship this release?"}).waitFor();
-    await page.getByText("For release leads reviewing an outside report when CI misses a specific check. Verify the evidence before deciding what to fund.",{exact:true}).waitFor();
-    await page.getByText(/A separate lab run used two native Fiber nodes/).waitFor();
+    await page.getByText("Fiber's tutorials let you pay blind for a file, or pay after a middleman checks it.",{exact:true}).waitFor();
+    await page.getByRole("heading",{level:1,name:"Proofdesk lets you check it yourself, unseen, then pay."}).waitFor();
+    await page.getByText(/On 16 December 2026 an automated check bought reports on the hosted testnet site/).waitFor();
+    await page.getByText("A payment interrupted by closing the tab can stay in flight. Keep the tab open until the report opens.",{exact:true}).waitFor({state:"attached"});
+    assert.equal(await page.getByText(/A separate lab run used two native Fiber nodes/).count(),0);
     assert.equal(await page.getByText(/a successful Fiber payment supplies the key/i).count(),0);
+    assert.equal(await page.getByText(/release leads?|\bfund(?:ing)?\b|regression/i).count(),0);
+    const reportCta = page.getByRole("link",{name:"Open the sealed Molecule report"});
+    assert.equal(await reportCta.getAttribute("href"),"/app#/c/molecule-117");
+    const reportBox = await reportCta.boundingBox();
+    assert.ok(reportBox && reportBox.height>=44 && reportBox.y+reportBox.height<=(width<500?812:920));
     const headlineFont = await page.evaluate(async () => (await document.fonts.load('400 40px "Newsreader"')).some(font => font.status === "loaded"));
     assert.equal(headlineFont,true);
     const mainCta = page.getByRole("link",{name:"Open the work desk"});
@@ -482,8 +489,10 @@ test("the public landing page explains the product and checks the public sample 
     assert.equal(await sample.getByText("9 units missing",{exact:true}).isVisible(),true);
     assert.equal(await sample.locator("[data-match]").count(),0);
     const verify = sample.getByRole("button",{name:"Verify the sample"});
+    // The offline sample now sits below the real purchase flow, so only its target size is pinned here.
+    await verify.scrollIntoViewIfNeeded();
     const verifyBox = await verify.boundingBox();
-    assert.ok(verifyBox && verifyBox.height>=44 && verifyBox.y+verifyBox.height<=(width<500?812:920));
+    assert.ok(verifyBox && verifyBox.height>=44);
     await page.waitForLoadState("networkidle");
     assert.equal(stats.nodeLoads,0); assert.equal(stats.appLoads,0); assert.equal(stats.apiReads,0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);

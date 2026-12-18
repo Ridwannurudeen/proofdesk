@@ -163,7 +163,8 @@ try {
     page.on("request", track);
     try {
       await page.goto(origin + "/");
-      await page.getByRole("heading", { level: 1, name: "Would you ship this release?" }).waitFor();
+      await page.getByRole("heading", { level: 1, name: "Proofdesk lets you check it yourself, unseen, then pay." }).waitFor();
+      assert.equal(await page.getByRole("link", { name: "Open the sealed Molecule report" }).getAttribute("href"), "/app#/c/molecule-117");
       assert.equal(await page.getByRole("link", { name: "Open the work desk" }).getAttribute("href"), "/app");
       await page.waitForLoadState("networkidle");
     } finally {
