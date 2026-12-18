@@ -239,7 +239,7 @@ async function readJourney(page, origin, diagnostics, timeout, slowLine) {
   await step("Home and offer fit a 375 px phone", async () => {
     await page.setViewportSize(phone);
     await noOverflow(page);
-    await page.locator(".crumbs").getByRole("link", { name: "Challenges", exact: true }).click();
+    await page.locator(".crumbs").getByRole("link", { name: "Work desk", exact: true }).click();
     await page.getByRole("link", { name: /^Review the sealed report ·/ }).waitFor();
     await noOverflow(page);
   });
