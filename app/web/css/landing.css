@@ -41,7 +41,7 @@
 .landing-header nav, .launch-trail { display: flex; align-items: center; gap: .35rem 1.2rem; flex-wrap: wrap; }
 .landing-header nav a, .launch-trail a { font-size: .85rem; text-decoration: none; color: var(--ink-2); }
 .landing-header nav a:hover, .launch-trail a:hover { color: var(--ink); text-decoration: underline; }
-.landing-header nav .portal, .launch-trail .launch-cta { color: var(--accent); }
+.landing-header nav .portal { color: var(--accent); }
 .launch {
   position: relative;
   isolation: isolate;
@@ -97,7 +97,7 @@
   box-shadow: 0 .45rem 1.65rem #0005;
 }
 .exhibit-heading { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: .35rem .7rem; }
-.exhibit-heading h2 { margin: .12rem 0 0; font-size: clamp(1.05rem,2.4vw,1.35rem); line-height: 1.22; text-wrap: initial; }
+.exhibit-heading h3 { margin: .12rem 0 0; font-size: clamp(1.05rem,2.4vw,1.35rem); line-height: 1.22; font-weight: 600; color: var(--ink); text-wrap: initial; }
 .exhibit-index, .sample-type { margin: 0; font: 400 .73rem/1.35 var(--mono); color: var(--receipt-muted); }
 .sample-type { border: 1px solid var(--receipt-rule); padding: .18rem .35rem; border-radius: .25rem; }
 .exhibit-context { color: var(--receipt-muted); font-size: .88rem; margin: .55rem 0 .7rem; }
@@ -135,7 +135,6 @@
 .exhibit-disclosure a { color: var(--receipt-ink); }
 .launch-trail { position: relative; z-index: 1; justify-content: center; margin-top: .55rem; gap: .15rem 1.2rem; }
 .launch-trail a { font-size: .81rem; }
-.launch-trail .launch-cta span { margin-left: .3rem; }
 
 .mechanism {
   display: grid;
@@ -149,7 +148,7 @@
   border-radius: .6rem;
 }
 .mechanism h2, .land-faq h2, .land-close h2 { margin: 0 0 .55rem; font: 400 clamp(2rem,4.6vw,3.9rem)/1.01 var(--landing-display); letter-spacing: -.027em; text-wrap: initial; }
-.mechanism-lead p, .mechanism-details dd, .land-faq p, .land-close p { color: var(--ink-2); max-width: 63ch; }
+.mechanism-lead p, .land-faq p, .land-close p { color: var(--ink-2); max-width: 63ch; }
 .mechanism-lead p, .land-faq p, .land-close p { margin: 0; }
 .mechanism-details { margin: 0; padding: 0; list-style: none; counter-reset: step; }
 .mechanism-details li { counter-increment: step; border-top: 1px solid #514047; padding: .68rem 0 .77rem 2rem; position: relative; color: var(--ink-2); max-width: 63ch; }

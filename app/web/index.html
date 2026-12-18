@@ -67,7 +67,7 @@
       <ol class="mechanism-details">
         <li><strong>The rule and the reward come first.</strong> A team posts a test on a pinned commit and a reward. The signed rule and a fixed price are published before any offer.</li>
         <li><strong>Check before paying.</strong> Anyone can prove they hold an input that makes the test fail, without showing it. You check that proof in your browser before paying, without paying.</li>
-        <li><strong>Paying over Fiber opens the input.</strong> The payment secret is the key to the sealed report.</li>
+        <li><strong>Paying over Fiber opens the input.</strong> The payment secret, with your maintainer key, opens the sealed report.</li>
       </ol>
     </section>
     <section class="tested" id="tested" aria-labelledby="tested-title">
@@ -75,10 +75,14 @@
       <dl class="tested-details">
         <div>
           <dt>Hosted purchases</dt>
-          <dd>On 16 December 2026 an automated check bought reports on the hosted testnet site on a desktop, a phone and a throttled phone. All 3 of 3 purchases passed. It used test CKB, a funded channel handed to the buyer and a shared demo setup.</dd>
+          <dd>On 16 December 2026 an automated check bought reports on the hosted testnet site in a desktop browser, an emulated phone and an emulated throttled phone. All 3 of 3 purchases passed. It used test CKB, a channel preloaded with test CKB and handed to the buyer and a shared demo setup.</dd>
         </div>
         <div>
-          <dt>What is a demo</dt>
+          <dt>Interrupted payment</dt>
+          <dd>A test that closes the tab mid-payment failed twice on 16 December 2026: the payment was left in flight. A recovery fix is built but not yet proven on the hosted site.</dd>
+        </div>
+        <div>
+          <dt>What is mocked</dt>
           <dd>Testnet only. The stock reports share a demo maintainer key. Their proofs were made in advance.</dd>
         </div>
       </dl>
@@ -90,7 +94,7 @@
       </div>
       <section id="evidence" class="launch-exhibit" aria-labelledby="example-title">
         <header class="exhibit-heading">
-          <div><p class="exhibit-index">Release QA sample</p><h2 id="example-title">Inventory export undercounts stock</h2></div>
+          <div><p class="exhibit-index">Release QA sample</p><h3 id="example-title">Inventory export undercounts stock</h3></div>
           <span class="sample-type">Synthetic</span>
         </header>
         <p class="exhibit-context">Two depots carry the same item. The old export drops one depot’s 9 units.</p>

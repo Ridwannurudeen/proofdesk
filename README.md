@@ -2,7 +2,7 @@
 
 **Verify that a hidden input breaks your rule before paying for the report.**
 
-A maintainer signs a rule and sets a bounty. The browser checks that the proof and invoice match the sealed offer. If the maintainer buys it, Fiber settlement supplies the value that opens the report with the maintainer’s key.
+A maintainer signs a rule and sets a reward. The browser checks that the proof and invoice match the sealed offer. If the maintainer buys it, Fiber settlement supplies the value that opens the report with the maintainer’s key.
 
 ## For judges
 
@@ -13,9 +13,9 @@ The two-minute path, on CKB testnet:
 3. Set up the payment channel, then pay 1 test CKB.
 4. The report opens and replays the input on the old revision.
 
-Where Fiber is used: the work desk runs a Fiber node in the browser tab. The payment goes from that node through the Proofdesk hub to the researcher's node, and the payment secret is the key that opens the sealed report.
+Where Fiber is used: the work desk runs a Fiber node in the browser tab. The payment goes from that node through the Proofdesk hub to the researcher's node, and the payment secret, together with the maintainer key, opens the sealed report.
 
-What is mocked: testnet only. The operator funds the channel handed to the buyer. The stock reports share a demo maintainer key and use proofs made in advance. The demo server and prover see inputs sent through the desk.
+What is mocked: testnet only. The operator preloads the buyer's channel with test CKB. The stock reports share a demo maintainer key and use proofs made in advance. The demo server and prover see inputs sent through the desk.
 
 The code is provided privately on request.
 
@@ -34,7 +34,7 @@ The local browser tests use the separate app shell and a mock offer. A workflow 
 
 [Verify a sample independently](#verify-a-challenge-and-offer-without-proofdesks-server) without spending Testnet CKB.
 
-The demo has two fixed rules based on public historical bugs. Stock offers share a disposable maintainer key. The demo server and hosted prover see inputs sent through the desk, and the demo researcher’s Fiber node receives the bounty. Use public examples only.
+The demo has two fixed rules based on public historical bugs. Stock offers share a disposable maintainer key. The demo server and hosted prover see inputs sent through the desk, and the demo researcher’s Fiber node receives the reward. Use public examples only.
 
 ### Practice without a wallet
 
@@ -56,7 +56,7 @@ from the extracted folder. Choose a new output directory for each build.
 
 The Ed25519 signature covers the sample rule and its expected labels. The included
 public key does not identify a real maintainer. The practice path has no hidden
-input, zero-knowledge receipt, payment, funded channel or signed bounty. It is
+input, zero-knowledge receipt, payment, preloaded channel or signed reward. It is
 separate from the hosted product and cannot show that a payment or opening worked.
 
 For browser and inventory checks, install the app's locked dependencies and use
@@ -73,8 +73,8 @@ The hosted gate ran on commit `a6789f3` against the testnet site: 20 of 20 read 
 | Purchase | First screen | Offer checks |
 | --- | --- | --- |
 | Desktop | 1,158 ms | 4,163 ms |
-| Phone | 1,480 ms | 5,275 ms |
-| Throttled phone | 2,382 ms | 37,427 ms |
+| Phone (emulated) | 1,480 ms | 5,275 ms |
+| Throttled phone (emulated) | 2,382 ms | 37,427 ms |
 
 The interrupted payment test failed twice on 16 December: the payment was left in flight after the tab was reopened. A fix is built but unproven live.
 
@@ -97,22 +97,22 @@ These checks ran on 15 December 2026 in a separate Windows checkout based on `1e
 
 | Role | What they do |
 | --- | --- |
-| Maintainer | Publishes a signed rule and bounty. Checks the sealed offer, pays, and replays the report. |
+| Maintainer | Publishes a signed rule and reward. Checks the sealed offer, pays, and replays the report. |
 | Researcher | Finds an input that breaks the rule, proves the failure, and offers the sealed input with a Fiber invoice. |
 | Proofdesk hub | Routes the testnet payment from the browser's Fiber node to the researcher's node. |
 
 ## Create a challenge and offer
 
-1. **Write a challenge.** Create a maintainer key in the browser. Pick one of the two built-in programs, set a bounty and an expiry, then sign and publish. The browser shows the exact file it signs and gives you a link to the challenge.
+1. **Write a challenge.** Create a maintainer key in the browser. Pick one of the two built-in programs, set a reward and an expiry, then sign and publish. The browser shows the exact file it signs and gives you a link to the challenge.
 2. **Open the researcher's desk.** The desk checks the signed challenge and shows its rule and price. **Try it** checks the input in the browser. **Prove and send sealed offer** queues the job and shows its progress. Follow the link when the offer is ready.
-3. **Buy the report.** Open the offer in the browser that holds the maintainer key and read the checks beside the sealed report. With a funded route, the **Pay … & open** button pays the invoice. After settlement, the report opens and replays the input on the old revision. Choose **Replay on the fixed revision** to check the correction. Download the input or choose **Download offline replay kit**. Unzip the kit and run `node replay.mjs` in the extracted folder to repeat the comparison offline.
+3. **Buy the report.** Open the offer in the browser that holds the maintainer key and read the checks beside the sealed report. Once the channel is ready, the **Pay … & open** button pays the invoice. After settlement, the report opens and replays the input on the old revision. Choose **Replay on the fixed revision** to check the correction. Download the input or choose **Download offline replay kit**. Unzip the kit and run `node replay.mjs` in the extracted folder to repeat the comparison offline.
 
 ## What runs in the demo
 
 - The live path uses RISC Zero receipts, a browser verifier and Fiber payments on **testnet**. The two supported rules, `molecule-117` and `chrono-1705`, are based on publicly known historical bugs.
-- The operator pre-funds the browser's testnet payment channel. The visitor controls that browser node and can retain its sponsored testnet CKB. The operator's funding caps limit the amount at stake.
+- The operator preloads the browser's testnet payment channel with test CKB. The visitor controls that browser node and can retain its sponsored testnet CKB. The operator's sponsor caps limit the amount at stake.
 - Stock challenges use a disposable maintainer key that the demo server serves to browsers. When you write your own challenge, its maintainer key stays in your browser unless you export it to a file.
-- Stock offers use precomputed proofs. The desk queues fresh proofs on the demo worker. Both the demo server and the worker see the input you submit there. The worker's machine holds the payment preimage and its researcher node receives the bounty. The researcher CLI supports running the prover with your own node.
+- Stock offers use precomputed proofs. The desk queues fresh proofs on the demo worker. Both the demo server and the worker see the input you submit there. The worker's machine holds the payment preimage and its researcher node receives the reward. The researcher CLI supports running the prover with your own node.
 - The report uses an encryption construction whose production confidentiality has yet to be independently established. A configured, labelled recorded run shows a previous payment and performs no new payment. The browser test suites use a stand-in hub, and the visitor UI suite simulates the worker.
 
 ## Run locally
@@ -123,7 +123,7 @@ Use Node.js 22 or newer. The browser verifier is included in `verify-wasm/pkg`.
 npm ci --prefix app
 ```
 
-For local browser checks, use the test commands below. For a live testnet run, the app expects a running Fiber hub, a separate researcher node for the offers, and a pool of funded browser channels. From the repository root in Bash, set these values for your testnet setup and start the app:
+For local browser checks, use the test commands below. For a live testnet run, the app expects a running Fiber hub, a separate researcher node for the offers, and a pool of preloaded browser channels. From the repository root in Bash, set these values for your testnet setup and start the app:
 
 ```bash
 export PROOFDESK_HUB_RPC='http://127.0.0.1:8237'
