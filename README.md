@@ -91,6 +91,17 @@ On 18 December 2026 an automated check ran against the hosted testnet site on th
 - Stock offers use precomputed proofs. The desk queues fresh proofs on the demo worker. Both the demo server and the worker see the input you submit there. The worker's machine holds the payment preimage and its researcher node receives the reward. The researcher CLI supports running the prover with your own node.
 - The sealing scheme has not had an independent review yet. The recorded run is a labelled replay of an earlier payment and sends nothing new. The local browser tests use a stand-in hub and a simulated worker; the hosted checks run against the live site.
 
+## Roadmap
+
+What comes next, in order. None of it is claimed as built.
+
+1. **A pilot with one maintainer.** Find a release lead who already pays for reproducible reports and run one real bounty on a pinned commit. No maintainer has agreed to a pilot yet and there are no paying users.
+2. **Wallet funding with a real browser wallet.** The funding path is built and was checked with a stand-in wallet against the live hub (see above). Next is trying it with real wallet extensions and a funded end-to-end payment.
+3. **An independent review of the sealing scheme.** The key that opens a report is released by the Fiber payment. That design has not been reviewed by anyone outside the team.
+4. **More rule types and faster checks on slow phones.** Today there are two stock rules based on known fixed bugs, and the offer check takes about 30 seconds on a throttled phone.
+5. **Hub and prover that others can run.** Today we run the hub, the prover and the researcher's node, so our prover sees what a researcher submits.
+6. **Mainnet readiness.** Everything here runs on CKB testnet.
+
 ## Run locally
 
 Use Node.js 22 or newer. The browser verifier is included in `verify-wasm/pkg`.
