@@ -90,7 +90,7 @@ button.link:hover { color: var(--accent-strong); }
 .ticket-ref { color: var(--ink-2); }
 
 .work-desk {
-  margin: 1.55rem 0 1.9rem;
+  margin: 1rem 0 1.2rem;
   border: 1px solid var(--rule);
   border-radius: .45rem;
   background: var(--paper);
@@ -116,7 +116,7 @@ button.link:hover { color: var(--accent-strong); }
   grid-template-columns: minmax(0, 1fr) minmax(15rem, 19.25rem);
   grid-template-areas: "brief review" "evidence review";
 }
-.desk-brief, .desk-evidence, .desk-review { min-width: 0; padding: 1.55rem 1.65rem; }
+.desk-brief, .desk-evidence, .desk-review { min-width: 0; padding: 1.1rem 1.65rem; }
 .desk-brief { grid-area: brief; }
 .desk-brief h1 { font-size: clamp(1.7rem, 3.4vw, 2.45rem); line-height: 1.11; margin: 0 0 .58rem; max-width: 29ch; text-wrap: initial; letter-spacing: -.034em; }
 .desk-description { color: var(--ink-2); margin: 0; max-width: 66ch; }
