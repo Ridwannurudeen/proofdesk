@@ -38,7 +38,24 @@ Each row identifies a path under `app/node_modules/` and the files at that path.
 | Installed path | Version | Licence | Copyright line or status | Local evidence |
 | --- | --- | --- | --- | --- |
 | `@adraffy/ens-normalize` | 1.11.1 | MIT | Copyright (c) 2021 Andrew Raffensperger | `LICENSE` |
+| `@ckb-ccc/ccc` | 1.3.9 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
 | `@ckb-ccc/core` | 1.25.0 | MIT | Unverified | `package.json` |
+| `@ckb-ccc/did-ckb` | 0.2.18 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/eip6963` | 1.1.18 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/joy-id` | 1.2.9 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/molecule` | 0.2.1 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/nip07` | 1.1.18 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/okx` | 1.2.9 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/rei` | 1.1.18 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/shell` | 1.4.1 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/spore` | 1.6.18 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/ssri` | 0.4.8 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/type-id` | 0.1.18 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/udt` | 0.2.18 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/uni-sat` | 1.2.9 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/utxo-global` | 1.2.9 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ckb-ccc/xverse` | 1.2.9 | MIT | Unverified | `package.json`, [source](https://github.com/ckb-devrel/ccc) |
+| `@ipld/dag-cbor` | 11.0.0 | Apache-2.0 OR MIT | Unverified | `package.json`, [source](https://github.com/ipld/js-dag-cbor) |
 | `@joyid/ckb` | 1.1.4 | MIT | Copyright (c) 2024 Nervina Labs | `LICENSE` |
 | `@joyid/common` | 0.2.2 | MIT | Copyright (c) 2024 Nervina Labs | `LICENSE` |
 | `@nervosnetwork/ckb-sdk-utils` | 0.109.5 | MIT | Copyright (c) 2019 - 2022 Nervos Foundation | `LICENSE` |
@@ -48,6 +65,8 @@ Each row identifies a path under `app/node_modules/` and the files at that path.
 | `@noble/ciphers` | 2.5.0 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com)<br>Copyright (c) 2016 Thomas Pornin | `LICENSE` |
 | `@noble/curves` | 2.5.0 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com) | `LICENSE` |
 | `@noble/hashes` | 2.5.0 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com) | `LICENSE` |
+| `@scure/base` | 2.5.1 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com) | `LICENSE`, [source](https://github.com/paulmillr/scure-base) |
+| `@scure/btc-signer` | 2.5.0 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com) | `LICENSE`, [source](https://github.com/paulmillr/scure-btc-signer) |
 | `@types/node` | 22.7.5 | MIT | Copyright (c) Microsoft Corporation. | `LICENSE` |
 | `@typescript/typescript-aix-ppc64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
 | `@typescript/typescript-darwin-arm64` | 7.0.2 | Apache-2.0 | Unverified | Registry metadata only |
@@ -71,7 +90,10 @@ Each row identifies a path under `app/node_modules/` and the files at that path.
 | `@typescript/typescript-win32-x64` | 7.0.2 | Apache-2.0 | `package.json` credits Microsoft Corp. No standalone holder line found in `LICENSE`. | `LICENSE`, `NOTICE.txt` |
 | `abitype` | 0.8.7 | MIT | Copyright (c) 2022-present weth, LLC | `LICENSE` |
 | `aes-js` | 4.0.0-beta.5 | MIT | Copyright (c) 2022 Richard Moore | `LICENSE.txt` |
+| `agent-base` | 6.0.2 | MIT | Unverified | `package.json`, [source](https://github.com/TooTallNate/node-agent-base) |
 | `async-mutex` | 0.5.0 | MIT | Copyright (c) 2016 Christian Speckner | `LICENSE` |
+| `asynckit` | 0.4.0 | MIT | Copyright (c) 2016 Alex Indigo | `LICENSE`, [source](https://github.com/alexindigo/asynckit) |
+| `axios` | 1.22.0 | MIT | Copyright (c) 2014-present Matt Zabriskie & Collaborators | `LICENSE`, [source](https://github.com/axios/axios) |
 | `base-x` | 5.0.1 | MIT | Copyright (c) 2018 base-x contributors<br>Copyright (c) 2014-2018 The Bitcoin Core developers | `LICENSE.md` |
 | `bech32` | 2.0.0 | MIT | Copyright (c) 2017 Pieter Wuille<br>Copyright (c) 2018 bitcoinjs contributors | `LICENSE` |
 | `bn.js` | 4.12.5 | MIT | Copyright Fedor Indutny, 2015. | `LICENSE` |
@@ -79,19 +101,45 @@ Each row identifies a path under `app/node_modules/` and the files at that path.
 | `bs58` | 6.0.0 | MIT | Copyright (c) 2018 cryptocoinjs | `LICENSE` |
 | `bs58check` | 4.0.0 | MIT | Copyright (c) 2017 Daniel Cousens | `LICENSE` |
 | `bs58check/node_modules/@noble/hashes` | 1.8.2 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com) | `LICENSE` |
+| `call-bind-apply-helpers` | 1.0.2 | MIT | Copyright (c) 2024 Jordan Harband | `LICENSE`, [source](https://github.com/ljharb/call-bind-apply-helpers) |
+| `cborg` | 7.0.1 | Apache-2.0 | Copyright 2020 Rod Vagg | `LICENSE`, [source](https://github.com/rvagg/cborg) |
+| `combined-stream` | 1.0.8 | MIT | Copyright (c) 2011 Debuggable Limited | `License`, [source](https://github.com/felixge/node-combined-stream) |
 | `cross-fetch` | 4.0.0 | MIT | Copyright (c) 2017 Leonardo Quixadá | `LICENSE` |
+| `debug` | 4.4.3 | MIT | Copyright (c) 2014-2017 TJ Holowaychuk<br>Copyright (c) 2018-2021 Josh Junon | `LICENSE`, [source](https://github.com/debug-js/debug) |
+| `delayed-stream` | 1.0.0 | MIT | Copyright (c) 2011 Debuggable Limited | `License`, [source](https://github.com/felixge/node-delayed-stream) |
+| `dunder-proto` | 1.0.1 | MIT | Copyright (c) 2024 ECMAScript Shims | `LICENSE`, [source](https://github.com/es-shims/dunder-proto) |
 | `elliptic` | 6.6.1 | MIT | Copyright Fedor Indutny, 2014. | `README.md` |
+| `es-define-property` | 1.0.1 | MIT | Copyright (c) 2024 Jordan Harband | `LICENSE`, [source](https://github.com/ljharb/es-define-property) |
+| `es-errors` | 1.3.0 | MIT | Copyright (c) 2024 Jordan Harband | `LICENSE`, [source](https://github.com/ljharb/es-errors) |
+| `es-object-atoms` | 1.1.2 | MIT | Copyright (c) 2024 Jordan Harband | `LICENSE`, [source](https://github.com/ljharb/es-object-atoms) |
+| `es-set-tostringtag` | 2.1.0 | MIT | Copyright (c) 2022 ECMAScript Shims | `LICENSE`, [source](https://github.com/es-shims/es-set-tostringtag) |
 | `ethers` | 6.17.0 | MIT | Copyright (c) 2016-2025 Richard Moore | `LICENSE.md` |
 | `ethers/node_modules/@noble/curves` | 1.2.0 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com) | `LICENSE` |
 | `ethers/node_modules/@noble/hashes` | 1.3.2 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com) | `LICENSE` |
 | `ethers/node_modules/tslib` | 2.7.0 | 0BSD | Copyright (c) Microsoft Corporation. | `CopyrightNotice.txt`, `LICENSE.txt` |
+| `follow-redirects` | 1.16.3 | MIT | Copyright 2014-present Olivier Lalonde, James Talmage, Ruben Verborgh | `LICENSE`, [source](https://github.com/follow-redirects/follow-redirects) |
+| `form-data` | 4.0.7 | MIT | Copyright (c) 2012 Felix Geisendörfer and contributors | `License`, [source](https://github.com/form-data/form-data) |
+| `function-bind` | 1.1.2 | MIT | Copyright (c) 2013 Raynos | `LICENSE`, [source](https://github.com/Raynos/function-bind) |
+| `get-intrinsic` | 1.3.0 | MIT | Copyright (c) 2020 Jordan Harband | `LICENSE`, [source](https://github.com/ljharb/get-intrinsic) |
+| `get-proto` | 1.0.1 | MIT | Copyright (c) 2025 Jordan Harband | `LICENSE`, [source](https://github.com/ljharb/get-proto) |
+| `gopd` | 1.2.0 | MIT | Copyright (c) 2022 Jordan Harband | `LICENSE`, [source](https://github.com/ljharb/gopd) |
+| `has-symbols` | 1.1.0 | MIT | Copyright (c) 2016 Jordan Harband | `LICENSE`, [source](https://github.com/inspect-js/has-symbols) |
+| `has-tostringtag` | 1.0.2 | MIT | Copyright (c) 2021 Inspect JS | `LICENSE`, [source](https://github.com/inspect-js/has-tostringtag) |
 | `hash.js` | 1.1.7 | MIT | Copyright Fedor Indutny, 2014. | `README.md` |
+| `hasown` | 2.0.4 | MIT | Copyright (c) Jordan Harband and contributors | `LICENSE`, [source](https://github.com/inspect-js/hasOwn) |
 | `hmac-drbg` | 1.0.1 | MIT | Copyright Fedor Indutny, 2017. | `README.md` |
+| `https-proxy-agent` | 5.0.1 | MIT | Unverified | `package.json`, [source](https://github.com/TooTallNate/node-https-proxy-agent) |
 | `inherits` | 2.0.4 | ISC | Copyright (c) Isaac Z. Schlueter | `LICENSE` |
 | `isomorphic-ws` | 5.0.0 | MIT | Copyright (c) 2018 Zejin Zhuang | `LICENSE` |
 | `jsbi` | 3.1.3 | Apache-2.0 | Unverified | `LICENSE`, `package.json` |
+| `math-intrinsics` | 1.1.0 | MIT | Copyright (c) 2024 ECMAScript Shims | `LICENSE`, [source](https://github.com/es-shims/math-intrinsics) |
+| `micro-packed` | 0.12.0 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com) | `LICENSE`, [source](https://github.com/paulmillr/micro-packed) |
+| `mime-db` | 1.52.0 | MIT | Copyright (c) 2014 Jonathan Ong<br>Copyright (c) 2015-2022 Douglas Christopher Wilson | `LICENSE`, [source](https://github.com/jshttp/mime-db) |
+| `mime-types` | 2.1.35 | MIT | Copyright (c) 2014 Jonathan Ong<br>Copyright (c) 2015 Douglas Christopher Wilson | `LICENSE`, [source](https://github.com/jshttp/mime-types) |
 | `minimalistic-assert` | 1.0.1 | ISC | Copyright 2015 Calvin Metcalf | `LICENSE` |
 | `minimalistic-crypto-utils` | 1.0.1 | MIT | Copyright Fedor Indutny, 2017. | `README.md` |
+| `ms` | 2.1.3 | MIT | Copyright (c) 2020 Vercel, Inc. | `license.md`, [source](https://github.com/vercel/ms) |
+| `multiformats` | 14.0.8 | Apache-2.0 OR MIT | Unverified | `LICENSE`, [source](https://github.com/multiformats/js-multiformats) |
 | `node-fetch` | 2.7.0 | MIT | Copyright (c) 2016 David Frank | `LICENSE.md` |
 | `readable-stream` | 3.6.2 | MIT | Copyright Node.js contributors. All rights reserved.<br>Copyright Joyent, Inc. and other Node contributors. All rights reserved. | `LICENSE` |
 | `safe-buffer` | 5.2.1 | MIT | Copyright (c) Feross Aboukhadijeh | `LICENSE` |
@@ -105,6 +153,7 @@ Each row identifies a path under `app/node_modules/` and the files at that path.
 | `uncrypto` | 0.1.3 | MIT | Copyright (c) Pooya Parsa | `LICENSE` |
 | `undici-types` | 6.19.8 | MIT | Copyright (c) Matteo Collina and Undici contributors | `LICENSE` |
 | `util-deprecate` | 1.0.2 | MIT | Copyright (c) 2014 Nathan Rajlich | `LICENSE` |
+| `valibot` | 1.6.0 | MIT | Copyright (c) Fabian Hiller | `LICENSE.md`, [source](https://github.com/open-circle/valibot) |
 | `webidl-conversions` | 3.0.1 | BSD-2-Clause | Copyright (c) 2014, Domenic Denicola | `LICENSE.md` |
 | `whatwg-url` | 5.0.0 | MIT | Copyright (c) 2015–2016 Sebastian Mayr | `LICENSE.txt` |
 | `ws` | 8.23.2 | MIT | Copyright (c) 2011 Einar Otto Stangvik<br>Copyright (c) 2013 Arnout Kazemier and contributors<br>Copyright (c) 2016 Luigi Pinca and contributors | `LICENSE` |
@@ -115,6 +164,7 @@ Each row identifies a path under `app/node_modules/` and the files at that path.
 
 - Exact-version licence texts are absent from the installed packages and the integrity-matched npm cache archives for `@ckb-ccc/core`, `@nervosnetwork/fiber-js`, `tr46` and `type-fest`. The npm registry integrity fields matched the project lockfile for these four versions. For Fiber and type-fest, the table links to the licence files at the commits identified by the published versions. The other two holder lines remain unverified. Package author fields alone do not establish copyright.
 - All 20 locked TypeScript platform variants report Apache-2.0 in npm registry metadata, with matching integrity fields and a [shared source revision](https://github.com/microsoft/typescript-go/tree/2bd066d87f5bafd315be9f40889d0a60b9e58e0b). The installed Windows x64 variant includes the same `LICENSE` and `NOTICE.txt` as `typescript` 7.0.2. The remaining 19 variants, marked “Registry metadata only”, were not installed; their individual notices were not inspected.
+- The 16 `@ckb-ccc/*` packages added with `@ckb-ccc/ccc` 1.3.9 (all except the existing `@ckb-ccc/core`), plus `agent-base`, `https-proxy-agent` and `@ipld/dag-cbor`, ship no licence file in their installed package directories. Their rows record the manifest licence and mark the copyright holder unverified; the source links point to the published repositories.
 - A standalone copyright line is unverified for `jsbi` in its `LICENSE` and manifest. The TypeScript package metadata identifies Microsoft Corp., and its NOTICE identifies holders for included third-party material.
 
 ## Browser assets
@@ -123,6 +173,7 @@ Each row identifies a path under `app/node_modules/` and the files at that path.
 | --- | --- | --- |
 | Proofdesk YAML bundle | `yaml` 2.9.1, ISC. Copyright Eemeli Aro. | [Tracked bundle and licence banner](app/web/vendor-bundle/yaml.js). The [bundle test](app/test/unit/yaml-bundle.test.mjs) compares the installed browser sources and licence, and validates the bundle hash. The server also exposes the installed YAML browser modules under `/vendor/yaml/`. |
 | Fiber browser distribution | `@nervosnetwork/fiber-js` 0.10.1, MIT in its manifest. | `app/node_modules/@nervosnetwork/fiber-js/dist/index.js` is installed from npm and served at `/vendor/fiber-js.js`. It includes inline Fiber and database worker scripts and two inline WASM modules (12,006,081 and 291,485 bytes). The package ships a source map. The embedded worker scripts refer to `index.js.LICENSE.txt`, which is absent from both the installed package and the cached tarball. |
+| Wallet library bundle | `@ckb-ccc/ccc` 1.3.9, MIT in its manifest. | [app/vendor/ccc.js](app/vendor/ccc.js) is built from the installed packages by [app/tools/build-ccc.mjs](app/tools/build-ccc.mjs) (`npm run build:ccc`) and served at `/vendor/ccc.js`. The npm packages it bundles have no LICENSE file; the table above lists each installed package. |
 | Packages identified in the Fiber JavaScript source map | `async-mutex`, matching installed 0.5.0 for the mapped source, MIT. `yaml`, ISC, embedded version unverified. | The `dist/index.js.map` content has one `async-mutex` source matching the installed package. Of its 69 YAML sources, 67 match installed 2.9.1. The separate tracked YAML bundle above has its own verified version. |
 | Proofdesk WASM verifier | `proofdesk-verify-wasm` 0.1.0, covered by the Proofdesk MIT licence and the Rust notices below. | The [tracked JS, WASM and declarations](verify-wasm/pkg/) are served under `/wasm/`. [The build script](verify-wasm/build.sh) uses the [verifier lockfile](verify-wasm/Cargo.lock) and requires wasm-bindgen 0.2.130 to generate the browser bindings. The committed WASM producer section also records that version. |
 
