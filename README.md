@@ -66,17 +66,17 @@ Chrome and Python 3. From the repository root:
 node --test deploy/rehearsal.test.mjs deploy/notices.test.mjs
 ```
 
-### Hosted check, 16 December 2026
+### Hosted check, 18 December 2026
 
-The hosted gate ran on commit `a6789f3` against the testnet site: 20 of 20 read sessions and 3 of 3 purchases passed.
+The hosted gate ran on commit `7cc8a8a` against the testnet site: 20 of 20 read sessions and 3 of 3 purchases passed, with no console errors, failed requests, overflow or undersized tap targets.
 
 | Purchase | First screen | Offer checks |
 | --- | --- | --- |
-| Desktop | 1,158 ms | 4,163 ms |
-| Phone (emulated) | 1,480 ms | 5,275 ms |
-| Throttled phone (emulated) | 2,382 ms | 37,427 ms |
+| Desktop | 1,574 ms | 3,016 ms |
+| Phone (emulated) | 1,626 ms | 5,561 ms |
+| Throttled phone (emulated) | 2,708 ms | 37,632 ms |
 
-The interrupted payment test failed twice on 16 December: the payment was left in flight after the tab was reopened. A fix is built but unproven live.
+The interrupted payment test failed on 16 December and again on 18 December before the fix: the page kept testing a channel the hub had closed and logged 565 route errors. After the fix it passed on the hosted site. The hub closed the stuck channel, the payment was set aside, the old offer was withdrawn and unpaid, and a fresh browser bought a different offer. Console errors: 0.
 
 ### Historical local verification baseline
 

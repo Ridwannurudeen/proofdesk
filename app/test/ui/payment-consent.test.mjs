@@ -468,7 +468,7 @@ test("the public landing page explains the product and checks the public sample 
     const {page,stats,signals} = await fixture(t,{width,mobile:width<500,entry:"/"});
     await page.getByText("Fiber's tutorials let you pay blind for a file, or pay after a middleman checks it.",{exact:true}).waitFor();
     await page.getByRole("heading",{level:1,name:"Proofdesk lets you check it yourself, unseen, then pay."}).waitFor();
-    await page.getByText(/On 16 December 2026 an automated check bought reports on the hosted testnet site/).waitFor();
+    await page.getByText(/On 18 December 2026 an automated check bought reports on the hosted testnet site/).waitFor();
     await page.getByText("A payment interrupted by closing the tab can stay in flight. Keep the tab open until the report opens.",{exact:true}).waitFor({state:"attached"});
     assert.equal(await page.getByText(/A separate lab run used two native Fiber nodes/).count(),0);
     assert.equal(await page.getByText(/a successful Fiber payment supplies the key/i).count(),0);
