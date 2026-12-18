@@ -8,7 +8,7 @@ import http from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { gzip } from "node:zlib";
+import { brotliCompress, constants, gzip } from "node:zlib";
 import { COMPRESSED_PUBKEY, loadConfig } from "./config.mjs";
 import { Hub } from "./hub.mjs";
 import { Pool, RateLimit, clientKey } from "./pool.mjs";
@@ -33,6 +33,11 @@ const TYPES = {
 const CACHEABLE_TYPES = new Set([".js", ".mjs", ".css", ".wasm", ".svg", ".woff2"]);
 const MAX_BODY = 2 * 1024 * 1024;
 const compress = promisify(gzip);
+const brotli = promisify(brotliCompress);
+// Quality 9 with a 16 MiB window: within 11% of quality 11 on the Fiber module, in a tenth of the time.
+const compressBrotli = (bytes) => brotli(bytes, { params: {
+  [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_LGWIN]: 24, [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length,
+} });
 
 // Waits for `p`, at most `ms`; never rejects.
 export function withinBootBudget(p, ms = 10000) {
@@ -323,7 +328,29 @@ export async function createApp(cfg, { admin = null } = {}) {
     return /^application\/json\b/i.test(req.headers["content-type"] ?? "");
   };
 
-  let compressedFiber;
+  const compressed = new Map();
+  // The two large modules the offer checks wait for, compressed once with the best encoding the browser accepts.
+  async function sendCompressed(req, res, file, type, fallback) {
+    res.setHeader("Vary", "Accept-Encoding");
+    const accepted = new Map((req.headers["accept-encoding"] ?? "").toLowerCase().split(",").map((value) => {
+      const [name, ...params] = value.trim().split(";");
+      const q = params.map((param) => /^\s*q\s*=\s*([0-9.]+)\s*$/.exec(param)).find(Boolean);
+      return [name.trim(), q ? Number(q[1]) : 1];
+    }));
+    const encoding = ["br", "gzip"].find((name) => accepted.get(name) > 0);
+    if (!encoding || !fs.existsSync(file)) return fallback();
+    const key = `${encoding} ${file}`;
+    if (!compressed.has(key)) {
+      compressed.set(key, (encoding === "br" ? compressBrotli : compress)(fs.readFileSync(file)).catch((error) => {
+        compressed.delete(key);
+        throw error;
+      }));
+    }
+    const body = await compressed.get(key);
+    return send(res, 200, type, body, {
+      "Cache-Control": "public, max-age=300", "Content-Encoding": encoding, "Content-Length": body.length,
+    });
+  }
   async function route(req, res) {
     const url = new URL(req.url, "http://localhost");
     const p = url.pathname;
@@ -597,17 +624,14 @@ export async function createApp(cfg, { admin = null } = {}) {
       return json(res, 200, { tx: await admin.operator.signFunding(tx, slot) });
     }
 
+    if (get && p === "/wasm/proofdesk_verify_wasm_bg.wasm") {
+      const dir = path.resolve(cfg.wasmDir);
+      return sendCompressed(req, res, path.join(dir, "proofdesk_verify_wasm_bg.wasm"), TYPES[".wasm"], () => serveFile(res, dir, p.slice(6)));
+    }
     if (get && p.startsWith("/wasm/")) return serveFile(res, path.resolve(cfg.wasmDir), p.slice(6));
     if (get && p === "/vendor/fiber-js.js") {
       const dir = path.join(cfg.nodeModules, "@nervosnetwork", "fiber-js", "dist");
-      res.setHeader("Vary", "Accept-Encoding");
-      const encodings = (req.headers["accept-encoding"] ?? "").toLowerCase().split(",");
-      if (!encodings.some((value) => value.trim() === "gzip")) return serveFile(res, dir, "index.js");
-      compressedFiber ??= compress(fs.readFileSync(path.join(dir, "index.js")));
-      const body = await compressedFiber;
-      return send(res, 200, TYPES[".js"], body, {
-        "Cache-Control": "public, max-age=300", "Content-Encoding": "gzip", "Content-Length": body.length,
-      });
+      return sendCompressed(req, res, path.join(dir, "index.js"), TYPES[".js"], () => serveFile(res, dir, "index.js"));
     }
     if (get && p.startsWith("/vendor/yaml/")) {
       return serveFile(res, path.join(cfg.nodeModules, "yaml", "browser"), p.slice("/vendor/yaml/".length));

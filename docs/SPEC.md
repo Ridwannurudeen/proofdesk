@@ -175,7 +175,12 @@ is what would let the hub claim it, and cancels the invoice on the payee node, w
 been run against a live node), that the
 hub's list shows the buyer's TLC as pending on the ready channel during the minute before the
 close (the hold relies on it; no live run has recorded that list), and a purchase from a new
-browser identity after a closed channel, which has not yet passed a live run. A stuck payment whose own channel this browser's node no longer shows
+browser identity after a closed channel, which has passed one live run (18 December 2026, run
+50359870773 on commit 7cc8a8a). If the hub closes the channel before the reopened page reaches
+channel ready while this browser's node still lists it ready, a failed route check asks the
+server's hub read; a `closed` answer stops the readiness dry runs, disables Pay and leaves the
+usual hub-confirmed set-aside to the stuck-payment checks. Any other answer, or a failed hub
+read, keeps the checks running as before. A stuck payment whose own channel this browser's node no longer shows
 ready is never set aside (see above), so that case keeps waiting and has no exit in the page.
 Record a successful payment even if the opening value cannot be verified. Check
 sha256(preimage) == H, the maintainer key and the tag before decrypting. Compare the

@@ -343,7 +343,8 @@ async function sampleInterruption(page, hash, since, offerId) {
         resendOffered: state?.resend?.has(id) ?? false,
         saved: rec?.buyer_channel ? { balance: rec.buyer_channel.balance, amount: rec.buyer_channel.amount } : null,
         nodeStartedMs: window.__pdTimings?.nodeStarted ?? null, channelReadyMs: window.__pdTimings?.channelReady ?? null,
-        readinessRetried: Object.values(window.__pdTimings?.channelReadiness?.dryRuns ?? {})
+        // A page whose readiness stopped on the hub's "closed" answer logged only failed dry runs.
+        readinessRetried: state?.hubClosed === true || Object.values(window.__pdTimings?.channelReadiness?.dryRuns ?? {})
           .some(({ first, success }) => Boolean(first?.error) && success != null && success.at > first.at),
         exitOffered: state?.exit?.has(id) ?? false, payment: null, channels: null };
       if (!node) return out;

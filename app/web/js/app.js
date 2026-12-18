@@ -32,6 +32,7 @@ const state = {
   node: null,
   nodeStarted: null, // promise: resolves with the node, rejects if it cannot start
   usable: false,
+  hubClosed: false, // readiness stopped because the hub answered "closed" for an in-flight purchase
   spendable: 0n,
   channelRevision: 0,
   scratch: false, // read-only node has throwaway keys and no sponsored channel
@@ -114,9 +115,18 @@ async function connectChannel(node, target = timings) {
   await node.connectHub(undefined, readiness);
   if (target.hubConnected == null) mark("hubConnected", target);
   setNodeStatus("pending", "Checking your channel and the route to the researcher…");
-  const s = await node.waitUsable(undefined, readiness);
+  const s = await node.waitUsable(undefined, readiness, hubClosedForPurchase);
+  state.hubClosed = s.hubClosed === true;
   updateChannelState(true, s.spendable);
   mark("channelReady", target);
+}
+
+// A failed route check while a sent payment is in flight: the server's read of the hub's own
+// channel list answers "closed" when the hub closed this browser's channel. Then no dry run can
+// pass, so readiness stops and the stuck-payment checks (exitCheck) decide what the page offers.
+async function hubClosedForPurchase() {
+  const rec = purchases.open(store).find((r) => r.state === "sent" && /^0x[0-9a-f]{64}$/.test(r.buyer_channel?.id ?? ""));
+  return rec != null && await hubChannelStatus(rec.offer_id, rec.buyer_channel.id) === "closed";
 }
 
 function prepareChannel(target) {
@@ -238,7 +248,8 @@ async function watchNode(node) {
 const maxFeeFor = (price) => maxFeeShannons(price, state.cfg?.hubFeePpm ?? 0);
 
 function refreshNodeStatus() {
-  if (state.usable) setNodeStatus("ok", `Ready. Your node has a channel to the Proofdesk hub with ${ckb(state.spendable)} to spend (testnet, funded by the operator).`);
+  if (state.usable && state.hubClosed) setNodeStatus("fail", "The Proofdesk hub reports your payment channel closed. Route checks stopped.");
+  else if (state.usable) setNodeStatus("ok", `Ready. Your node has a channel to the Proofdesk hub with ${ckb(state.spendable)} to spend (testnet, funded by the operator).`);
   else setNodeStatus("fail", "Disconnected from the hub. Reconnecting…");
   state.repaintPay?.();
 }
@@ -833,7 +844,7 @@ function paymentTerms(amount) {
 }
 
 function readyToPay(price) {
-  return state.node && !state.scratch && !state.funding && state.usable &&
+  return state.node && !state.scratch && !state.funding && state.usable && !state.hubClosed &&
     state.spendable >= price + maxFeeFor(price);
 }
 
@@ -857,6 +868,7 @@ function payControls(ctx, rec, token) {
   else if (state.funding) reason = "Setting up your payment channel. No payment will be sent.";
   else if (state.scratch) reason = ctx.channelError ?? "Set up your payment channel first. Setup does not pay for this report.";
   else if (!state.node || !state.usable) reason = ctx.channelError ?? "Waiting for your payment channel to be ready.";
+  else if (state.hubClosed) reason = "The Proofdesk hub reports your payment channel closed. No payment will be sent.";
   else if (!readyToPay(price)) reason = `Your channel has ${ckb(state.spendable)}, not enough for this bounty plus routing fee.`;
   const showActions = !rec || ctx.paying;
   if (showActions && !ctx.paymentButtons) {
@@ -1103,7 +1115,7 @@ async function payeeInvoiceStatus(offerId, { fresh = false } = {}) {
 async function resendCheck(rec, { fresh = false } = {}) {
   const node = state.node;
   const before = rpcQuantity(rec.buyer_channel?.balance);
-  if (!node || state.scratch || state.funding || !state.usable || before == null) return null;
+  if (!node || state.scratch || state.funding || !state.usable || state.hubClosed || before == null) return null;
   const channels = await node.hubChannels().catch(() => null);
   if (!Array.isArray(channels) || channels.length !== 1) return null;
   const [c] = channels;
@@ -1117,7 +1129,7 @@ async function resendCheck(rec, { fresh = false } = {}) {
   const expiresAt = Number(fields.timestampMs + fields.expirySecs * 1000n);
   const expired = expiresAt <= Date.now() + PAY_MARGIN_MS;
   const payee = await payeeInvoiceStatus(rec.offer_id, { fresh });
-  if (node !== state.node || state.funding || !state.usable) return null;
+  if (node !== state.node || state.funding || !state.usable || state.hubClosed) return null;
   if (payee !== "unpaid") return { verdict: "unconfirmed", payee, fields };
   if (expired) return { verdict: "expired", fields };
   if (state.payeeStatus.get(rec.offer_id)?.offSale) return { verdict: "off-sale", fields };

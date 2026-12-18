@@ -196,20 +196,27 @@ test("preflight reports a hub that does not return node_info", async (t) => {
 test("the browser node fits the throttled offer budget and keeps its exact module bytes", async (t) => {
   const { cfg } = await setup(t);
   const { server } = await createApp(cfg);
-  const url = await listen(t, server) + "/vendor/fiber-js.js";
-  const source = fs.readFileSync(path.join(cfg.nodeModules, "@nervosnetwork", "fiber-js", "dist", "index.js"));
-  for (const encoding of ["gzip, deflate, br, zstd", "identity", "gzip;q=0, identity"]) {
-    const response = await fetch(url, { headers: { "Accept-Encoding": encoding } });
-    const compressed = encoding.startsWith("gzip,");
-    assert.equal(response.status, 200);
-    assert.equal(response.headers.get("content-encoding"), compressed ? "gzip" : null);
-    assert.equal(response.headers.get("vary"), "Accept-Encoding");
-    assert.equal(response.headers.get("cache-control"), "public, max-age=300");
-    if (compressed) {
+  const base = await listen(t, server);
+  const modules = [
+    ["/vendor/fiber-js.js", path.join(cfg.nodeModules, "@nervosnetwork", "fiber-js", "dist", "index.js"), "text/javascript; charset=utf-8", 200000 * 30],
+    ["/wasm/proofdesk_verify_wasm_bg.wasm", path.join(cfg.wasmDir, "proofdesk_verify_wasm_bg.wasm"), "application/wasm", 200000 * 3],
+  ];
+  const cases = [["gzip, deflate, br, zstd", "br"], ["gzip, deflate", "gzip"], ["identity", null], ["gzip;q=0, br;q=0, identity", null], ["br;q=1.0, gzip;q=0.8", "br"], ["gzip;q=0.5, br;q=0", "gzip"]];
+  for (const [route, file, type, budget] of modules) {
+    const source = fs.readFileSync(file);
+    for (const [accept, encoding] of cases) {
+      const response = await fetch(base + route, { headers: { "Accept-Encoding": accept } });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("content-type"), type);
+      assert.equal(response.headers.get("content-encoding"), encoding, `${route} with ${accept}`);
+      assert.equal(response.headers.get("vary"), "Accept-Encoding");
+      assert.equal(response.headers.get("cache-control"), "public, max-age=300");
       const size = Number(response.headers.get("content-length"));
-      assert.ok(size > 0 && size < 200000 * 45, "leave 15 seconds of the 60 second route budget for other work");
+      if (encoding === "gzip") assert.ok(size > 0 && size < 200000 * 45, "leave 15 seconds of the 60 second route budget for other work");
+      // At the gate's 1.6 Mbit/s throttle: 30 s for the node, 3 s for the verifier.
+      if (encoding === "br") assert.ok(size > 0 && size < budget, `${route} sends ${size} bytes`);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), source);
     }
-    assert.deepEqual(Buffer.from(await response.arrayBuffer()), source);
   }
 });
 

@@ -177,9 +177,14 @@ Proofdesk, which is what would let the hub claim it, and cancels the invoice on
 the payee node, which has not yet been run against a live node), that the hub lists the buyer's payment as pending
 on the ready channel in the minute before the close (the hold relies on it),
 and a purchase from a new browser identity after a closed channel, which has
-not yet passed a live run. A stuck payment
-whose channel the reopened node no longer shows ready has no exit in the page
-and is not exercised by the gate.
+passed one live run (18 December 2026, run 50359870773 on commit 7cc8a8a). If
+the hub closes the channel before the reopened page reaches channel ready while
+its node still lists that channel ready, the page stops its readiness dry runs
+once the hub answers `closed`, disables Pay, and leaves the usual hub-confirmed
+"Set this payment aside" exit to the stuck-payment checks; the gate sets aside
+that page's failed dry-run lines up to that stop. This case
+has not run on the hosted site. A stuck payment whose channel the reopened node
+no longer shows ready has no exit in the page and is not exercised by the gate.
 
 Fiber route-build log lines from the reopened page's own readiness dry run,
 logged before the gate first sees that page's channel ready and only when its

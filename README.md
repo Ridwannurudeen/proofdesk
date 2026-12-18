@@ -76,7 +76,7 @@ The hosted gate ran on commit `7cc8a8a` against the testnet site: 20 of 20 read 
 | Phone (emulated) | 1,626 ms | 5,561 ms |
 | Throttled phone (emulated) | 2,708 ms | 37,632 ms |
 
-The interrupted payment test failed on 16 December and again on 18 December before the fix: the page kept testing a channel the hub had closed and logged 565 route errors. After the fix it passed on the hosted site. The hub closed the stuck channel, the payment was set aside, the old offer was withdrawn and unpaid, and a fresh browser bought a different offer. Console errors: 0.
+The interrupted payment test (close the tab mid-payment, reopen, recover) failed on hosted runs on 16 December (twice), on 17 December (payment still in flight) and on 18 December at 14:51 UTC, when the page kept testing a channel the hub had closed and logged 565 route errors. After the fix it passed on the hosted site once (run 50359870773, 18 December): the hub closed the stuck channel, the payment was set aside, the old offer was withdrawn and its invoice stayed unpaid, and a fresh browser bought a different offer, with 0 console errors. It has passed once, not repeatedly.
 
 ### Historical local verification baseline
 

@@ -179,6 +179,8 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
         async sendPayment(params) {
           window.fixturePayments.push(params);
           if (!params.dry_run) return super.sendPayment(params.invoice);
+          // A channel the hub closed: the node still lists it ready, but no route can be built.
+          if (localStorage.getItem("fixture.route-dead") === "1") throw new Error("Failed to build route, max outbound liquidity 0");
           if (params.target_pubkey !== seller) return;
           window.fixtureFullRouteAt ??= performance.now() + ${fullRouteDelayMs};
           if (params.trampoline_hops) {
@@ -2143,6 +2145,66 @@ test("Dead channel: a purchase settled after the flag was set opens its report o
   assert.equal(await dryRuns(page), 0, "the settled purchase's reload probed the dead channel");
   assert.equal(await page.evaluate(() => window.fixturePayments.filter(({ dry_run }) => !dry_run).length), 0, "the reload sent a payment");
 });
+
+// The hub closed the channel before the reopened page ever reached channel ready: this node still
+// lists the channel ready with the payment's offered TLC, but every readiness dry run fails. Once the
+// hub's own read says closed, the page stops its dry runs and offers the hub-confirmed set-aside.
+test("Stuck payment: a hub that closed the channel before the reopened page was ready stops the readiness dry runs and offers the set-aside", async (t) => {
+  const { page, stats } = await resumeSent(t, { routing: "trampoline", hubStatus: "closed",
+    items: { ...wedged, "fixture.route-dead": "1" }, beforeReload: (p) => p.clock.install() });
+  await page.waitForFunction(() => (window.fixturePayments ?? []).some(({ dry_run }) => dry_run));
+  await page.waitForTimeout(3000);
+  const settled = await dryRuns(page);
+  await pastExitRule(page);
+  await asideButton(page).waitFor({ timeout: 8000 });
+  assert.equal(await dryRuns(page), settled, "the page kept probing the channel the hub closed");
+  assert.ok(stats.hubStatusCalls >= 2, String(stats.hubStatusCalls));
+  assert.equal(await resendButton(page).count(), 0);
+  await asideButton(page).click();
+  await page.waitForFunction((id) => JSON.parse(localStorage.getItem("proofdesk.purchase." + id)).state === "abandoned", resumedOffer);
+  const rec = await resumedRecord(page);
+  assert.equal(rec.reason, "channel_closed");
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), "1");
+  assert.equal(await page.evaluate(() => window.fixturePayments.filter(({ dry_run }) => !dry_run).length), 0, "a payment was sent");
+  assert.equal(await sentCount(page), 0);
+  await page.clock.fastForward(STUCK_MS + 10000);
+  await page.waitForTimeout(800);
+  assert.equal(await dryRuns(page), settled, "the page probed the closed channel after the set-aside");
+});
+
+// The same early close with nothing offered on the channel: readiness stops on the hub's "closed"
+// answer, and the page never offers to send the payment again over that dead channel.
+test("Interrupted payment: a hub that closed the channel before the reopened page was ready offers no resend", async (t) => {
+  const { page } = await resumeSent(t, { routing: "trampoline", hubStatus: "closed", items: { "fixture.route-dead": "1" } });
+  await page.waitForFunction(() => window.proofdesk.state.hubClosed === true && window.proofdesk.state.usable === true);
+  await settledOn(page, "missing");
+  await page.waitForTimeout(1500);
+  assert.equal(await resendButton(page).count(), 0, "a resend was offered on the channel the hub closed");
+  assert.equal(await page.evaluate(() => window.fixturePayments.filter(({ dry_run }) => !dry_run).length), 0, "a payment was sent");
+  assert.equal((await resumedRecord(page)).state, "sent");
+  await page.goto(app + "#/o/molecule-117/molecule-117-1");
+  await page.waitForFunction(() => window.proofdesk.state.hubClosed === true);
+  assert.equal(await pay(page).isDisabled(), true, "Pay was enabled on another offer over the channel the hub closed");
+});
+
+// Only a "closed" answer stops readiness: a hub-status call that fails, or a hub that answers
+// idle, leaves the page retrying its route checks as before, with no set-aside and no payment.
+for (const hubStatus of ["http500", "abort", "idle"]) {
+  test(`Stuck payment: a failing route check with hub answer ${hubStatus} keeps the readiness checks running`, async (t) => {
+    const { page, stats } = await resumeSent(t, { routing: "trampoline", hubStatus, items: { ...wedged, "fixture.route-dead": "1" } });
+    await page.waitForFunction(() => (window.fixturePayments ?? []).some(({ dry_run }) => dry_run));
+    await page.waitForTimeout(1500);
+    const first = await dryRuns(page);
+    await page.waitForTimeout(1500);
+    assert.ok(await dryRuns(page) > first, "the readiness checks stopped without a closed hub answer");
+    assert.ok(stats.hubStatusCalls >= 1, String(stats.hubStatusCalls));
+    assert.equal(await page.evaluate(() => window.proofdesk.state.usable), false);
+    assert.equal(await page.evaluate(() => window.proofdesk.state.hubClosed), false);
+    assert.equal(await asideButton(page).count(), 0);
+    assert.equal(await page.evaluate(() => window.fixturePayments.filter(({ dry_run }) => !dry_run).length), 0, "a payment was sent");
+    assert.equal((await resumedRecord(page)).state, "sent");
+  });
+}
 
 // Why a channel this browser's own node no longer shows ready is never set aside: every local
 // check (the 120 s count, the saved balance, the offered TLC) reads that ready channel, and no live

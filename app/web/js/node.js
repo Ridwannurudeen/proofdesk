@@ -151,14 +151,21 @@ export class BuyerNode {
     await this.dryRun("researcher", researcherPubkey, readiness, "full route");
   }
 
-  async waitUsable(timeoutMs = 120000, readiness) {
+  // `hubClosed` (optional, async) is asked after a failed route check: when it answers true the
+  // hub has closed the channel, so no dry run can pass and the checks stop.
+  async waitUsable(timeoutMs = 120000, readiness, hubClosed) {
     const end = Date.now() + timeoutMs;
     let last = "channel not ready";
     while (Date.now() < end) {
       try {
         const s = await this.status(readiness);
         if (s.connected && s.channels > 0) {
-          await this.routeCheck(readiness);
+          try {
+            await this.routeCheck(readiness);
+          } catch (e) {
+            if (hubClosed && await hubClosed().catch(() => false)) return { ...s, hubClosed: true };
+            throw e;
+          }
           return s;
         }
         last = s.connected ? "no ready channel" : "hub not connected";

@@ -307,7 +307,7 @@ export function initV2(ui) {
     show(
       el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges"), " / maintainer"),
       el("h1", {}, "Write a challenge"),
-      el("p", { class: "lede" }, "Play the maintainer. Make a key, then publish a challenge for one of the demo rules. Send an example from the researcher's desk and come back to check the proof. You can choose to pay for the key."),
+      el("p", { class: "lede" }, "Play the maintainer. Make a key, then publish a challenge for one of the demo rules. Send an example from the researcher's desk and come back to check the proof. You can choose to pay to open the report."),
       el("div", { class: "split" }, keyBox, form),
       mine,
     );
