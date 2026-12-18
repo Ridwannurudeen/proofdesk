@@ -329,7 +329,31 @@ export async function createApp(cfg, { admin = null } = {}) {
   };
 
   const compressed = new Map();
-  // The two large modules the offer checks wait for, compressed once with the best encoding the browser accepts.
+  const compressedBody = (encoding, file) => {
+    const key = `${encoding} ${file}`;
+    if (!compressed.has(key)) {
+      compressed.set(key, (encoding === "br" ? compressBrotli : compress)(fs.readFileSync(file)).catch((error) => {
+        compressed.delete(key);
+        throw error;
+      }));
+    }
+    return compressed.get(key);
+  };
+  // Compresses the large modules one at a time in the background, so the first visitors after a
+  // restart do not wait for brotli on the Fiber module; a request meanwhile shares the same promise.
+  async function warmCompressed() {
+    for (const file of [
+      path.join(cfg.appDir, "vendor", "ccc.js"),
+      path.join(path.resolve(cfg.wasmDir), "proofdesk_verify_wasm_bg.wasm"),
+      path.join(cfg.nodeModules, "@nervosnetwork", "fiber-js", "dist", "index.js"),
+    ]) {
+      if (!fs.existsSync(file)) continue;
+      for (const encoding of ["gzip", "br"]) {
+        await compressedBody(encoding, file).catch((error) => console.error(`compressing ${file}: ${error.message}`));
+      }
+    }
+  }
+  // The large modules the offer checks wait for, compressed once with the best encoding the browser accepts.
   async function sendCompressed(req, res, file, type, fallback) {
     res.setHeader("Vary", "Accept-Encoding");
     const accepted = new Map((req.headers["accept-encoding"] ?? "").toLowerCase().split(",").map((value) => {
@@ -339,14 +363,7 @@ export async function createApp(cfg, { admin = null } = {}) {
     }));
     const encoding = ["br", "gzip"].find((name) => accepted.get(name) > 0);
     if (!encoding || !fs.existsSync(file)) return fallback();
-    const key = `${encoding} ${file}`;
-    if (!compressed.has(key)) {
-      compressed.set(key, (encoding === "br" ? compressBrotli : compress)(fs.readFileSync(file)).catch((error) => {
-        compressed.delete(key);
-        throw error;
-      }));
-    }
-    const body = await compressed.get(key);
+    const body = await compressedBody(encoding, file);
     return send(res, 200, type, body, {
       "Cache-Control": "public, max-age=300", "Content-Encoding": encoding, "Content-Length": body.length,
     });
@@ -662,12 +679,13 @@ export async function createApp(cfg, { admin = null } = {}) {
       else res.end();
     }
   });
-  return { server, catalog, pool, hubInfo, maintainerPubkey, visitors, jobs, sweep, quarantine, booted };
+  return { server, catalog, pool, hubInfo, maintainerPubkey, visitors, jobs, sweep, quarantine, booted, warmCompressed };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const cfg = loadConfig();
-  const { server, pool, maintainerPubkey, catalog, booted } = await createApp(cfg);
+  const { server, pool, maintainerPubkey, catalog, booted, warmCompressed } = await createApp(cfg);
+  warmCompressed();
   // Serving starts once the boot quarantine sweep finishes (or fails safe), or after 10 s,
   // whichever comes first: the wait for the sweep is capped at 10 s.
   await withinBootBudget(booted);
