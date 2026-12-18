@@ -85,7 +85,6 @@ Each row identifies a path under `app/node_modules/` and the files at that path.
 | `ethers/node_modules/@noble/curves` | 1.2.0 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com) | `LICENSE` |
 | `ethers/node_modules/@noble/hashes` | 1.3.2 | MIT | Copyright (c) 2022 Paul Miller (https://paulmillr.com) | `LICENSE` |
 | `ethers/node_modules/tslib` | 2.7.0 | 0BSD | Copyright (c) Microsoft Corporation. | `CopyrightNotice.txt`, `LICENSE.txt` |
-| `ethers/node_modules/ws` | 8.21.0 | MIT | Copyright (c) 2011 Einar Otto Stangvik<br>Copyright (c) 2013 Arnout Kazemier and contributors<br>Copyright (c) 2016 Luigi Pinca and contributors | `LICENSE` |
 | `hash.js` | 1.1.7 | MIT | Copyright Fedor Indutny, 2014. | `README.md` |
 | `hmac-drbg` | 1.0.1 | MIT | Copyright Fedor Indutny, 2017. | `README.md` |
 | `inherits` | 2.0.4 | ISC | Copyright (c) Isaac Z. Schlueter | `LICENSE` |

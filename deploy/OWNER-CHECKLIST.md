@@ -172,7 +172,7 @@ variables such as `SITE_HOST`, `HUB_HOST` and `WEB_HOST` are owner-supplied.
    On an upgrade from a release without the quarantine sweep, retire the
    offers known to be tainted once, with `proofdesk.service` stopped (the
    server rewrites `retired.json` from memory), before starting it:
-   `sudo -u proofdesk node --env-file=/etc/proofdesk/server.conf deploy/retire-offers.mjs <offer id>...`
+   `runuser -u proofdesk -- node --env-file=/etc/proofdesk/server.conf deploy/retire-offers.mjs <offer id>...`
    (the ids are listed in [the gate notes](gate.md)).
 
    Never run the stock purchase test (`HOSTED_MODE=buy`) on live inventory.

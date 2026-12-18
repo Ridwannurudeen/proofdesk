@@ -400,7 +400,7 @@ test("taintedHashes collects pending TLC hashes from every channel that is not r
 });
 
 // A real Catalog over a temporary offers folder; each offer's invoice parses to the hash given.
-function sweepCatalog(offers, { consumed = [] } = {}) {
+function sweepCatalog(offers, { consumed = [], receiver = null, log } = {}) {
   const root = tmp();
   const offersDir = path.join(root, "offers");
   for (const [id] of offers) {
@@ -415,10 +415,10 @@ function sweepCatalog(offers, { consumed = [] } = {}) {
     async call(method, [{ invoice }]) {
       assert.equal(method, "parse_invoice");
       if (hashes[invoice] == null) throw new Error("cannot parse");
-      return { invoice: { data: { payment_hash: hashes[invoice], attrs: [] } } };
+      return { invoice: { data: { payment_hash: hashes[invoice], attrs: [{ payee_public_key: invoice.endsWith("elsewhere") ? "02" + "11".repeat(32) : PAYEE }] } } };
     },
   };
-  const make = () => new Catalog({ challengesDir: path.join(root, "challenges"), offersDir, consumedFile: path.join(root, "consumed.json"), hub: parser, maintainerPubkey: "00" });
+  const make = () => new Catalog({ challengesDir: path.join(root, "challenges"), offersDir, consumedFile: path.join(root, "consumed.json"), hub: parser, maintainerPubkey: "00", receiver, researcherPubkey: PAYEE, log });
   return { root, make, catalog: make() };
 }
 
@@ -741,6 +741,12 @@ test("heldOffers holds unpaid offers whose hash any hub channel has pending, rea
     assert.deepEqual(await held({ channels: [hubChan()] }), [], "nothing pending, nothing held");
     assert.deepEqual(await held(null), [], "no list: nothing held, serving never blocks");
     assert.deepEqual(await held({ nothing: true }), []);
+    assert.deepEqual(await held({ channels: [closedChan({ pending_tlcs: [] }), hubChan()] }), [], "a closed channel with nothing pending holds nothing, not even an unparseable offer");
+    assert.deepEqual(await held({ channels: [closedChan({ pending_tlcs: "x" })] }), ["unparsed"], "a channel that is not ready with an odd pending list holds the unparseable offer");
+    let parses = 0;
+    const counting = { invoiceText: (id) => catalog.invoiceText(id), hashOf: async (id, inv) => { parses++; return catalog.hashOf(id, inv); } };
+    assert.deepEqual([...(await heldOffers({ catalog: counting, ids, list: { channels: [hubChan(), closedChan({ pending_tlcs: [] })] } }))], []);
+    assert.equal(parses, 0, "with nothing pending anywhere no invoice is parsed");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -786,6 +792,9 @@ test("HubChannelList reuses one list (or one failure) for 5 s, shares concurrent
   assert.equal(await list.read(), seen, "a list a hub-status request read is reused");
   list.seen({ channels: "x" });
   assert.equal(await list.read(), seen, "a malformed hub-status list is not kept");
+  assert.equal(await list.read({ fresh: true }), seen, "a failed fresh read keeps a list still within its 5 s");
+  now += 5000;
+  assert.equal(await list.read({ fresh: true }), null, "but not one past it");
 });
 
 test("withinBootBudget never waits past its budget, even for a sweep that hangs or fails", async () => {
@@ -798,8 +807,26 @@ test("withinBootBudget never waits past its budget, even for a sweep that hangs 
 
 // A server over a stock challenge "c1" with offers h1 (hash e5) and h2 (hash e6), and a hub whose
 // channel list is `channels()`.
-async function holdApp(channels, { listCalls = { n: 0 }, parse = async () => {} } = {}) {
+async function holdApp(channels, { listCalls = { n: 0 }, parse = async () => {}, researcher = null, retired = null } = {}) {
   const dir = tmp();
+  // A payee node that reports every invoice open and records each cancel_invoice in `researcher`.
+  const payeeNode = researcher && await new Promise((resolve) => {
+    const s = http.createServer(async (req, res) => {
+      let b = "";
+      for await (const c of req) b += c;
+      const { method, id, params } = JSON.parse(b);
+      const reply = (result) => res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      if (method === "node_info") return reply({ pubkey: PAYEE });
+      if (method === "get_invoice") return reply({ status: "Open", invoice: { data: { payment_hash: params[0].payment_hash } } });
+      if (method === "cancel_invoice") {
+        if (researcher.down) return res.end(JSON.stringify({ jsonrpc: "2.0", id, error: { message: "payee node busy" } }));
+        researcher.push(params[0].payment_hash);
+        return reply({ status: "Cancelled" });
+      }
+      res.end(JSON.stringify({ jsonrpc: "2.0", id, error: { message: "unexpected" } }));
+    });
+    s.listen(0, "127.0.0.1", () => resolve(s));
+  });
   const hub = await new Promise((resolve) => {
     const s = http.createServer(async (req, res) => {
       let b = "";
@@ -811,7 +838,7 @@ async function holdApp(channels, { listCalls = { n: 0 }, parse = async () => {} 
       if (method === "parse_invoice") {
         await parse();
         const hash = { fibt1h1: "0x" + "e5".repeat(32), fibt1h2: "0x" + "e6".repeat(32) }[params[0].invoice];
-        return reply({ invoice: { data: { payment_hash: hash, attrs: [] } } });
+        return reply({ invoice: { data: { payment_hash: hash, attrs: [{ payee_public_key: PAYEE }] } } });
       }
       if (method === "list_channels") {
         listCalls.n++;
@@ -838,6 +865,7 @@ async function holdApp(channels, { listCalls = { n: 0 }, parse = async () => {} 
     fs.writeFileSync(path.join(dir, "offers", o, "invoice.txt"), `fibt1${o}`);
   }
   fs.mkdirSync(path.join(dir, "pool"), { recursive: true });
+  if (retired) fs.writeFileSync(path.join(dir, "pool", "retired.json"), JSON.stringify(retired));
   const cfg = loadConfig({
     PROOFDESK_HUB_WS: "/ip4/127.0.0.1/tcp/8238/ws/p2p/Qm",
     PROOFDESK_HUB_RPC: `http://127.0.0.1:${hub.address().port}`,
@@ -845,6 +873,7 @@ async function holdApp(channels, { listCalls = { n: 0 }, parse = async () => {} 
     PROOFDESK_POOL_DIR: path.join(dir, "pool"),
     PROOFDESK_OFFERS_DIR: path.join(dir, "offers"),
     PROOFDESK_CHALLENGES_DIR: path.join(dir, "challenges"),
+    ...(payeeNode ? { PROOFDESK_RESEARCHER_RPC: `http://127.0.0.1:${payeeNode.address().port}`, PROOFDESK_RESEARCHER_PUBKEY: PAYEE } : {}),
   });
   const realSetInterval = globalThis.setInterval;
   const intervals = [];
@@ -869,6 +898,7 @@ async function holdApp(channels, { listCalls = { n: 0 }, parse = async () => {} 
     app.server.close();
     hub.closeAllConnections();
     hub.close();
+    payeeNode?.close();
     fs.rmSync(dir, { recursive: true, force: true });
   };
   return { app, get, close, intervals, listCalls };
@@ -899,7 +929,13 @@ test("an offer whose hash is in flight on the hub is held: never served by next,
     assert.ok(listCalls.n <= 2, `the 5 s list is reused (${listCalls.n} hub calls)`);
     // Only h1 open and held: next serves nothing rather than the held offer.
     s.app.catalog.retire("h2", "test");
-    assert.equal((await s.get("/api/offers/next?challenge=c1")).code, 404);
+    const none = await s.get("/api/offers/next?challenge=c1");
+    assert.equal(none.code, 404);
+    assert.equal(none.body.held, true);
+    assert.match(none.body.error, /payment to an offer for this challenge is in progress .* Try again in a few minutes/);
+    s.app.catalog.retire("h1", "test");
+    const gone = await s.get("/api/offers/next?challenge=c1");
+    assert.deepEqual([gone.code, gone.body.held, gone.body.error], [404, undefined, "no unpaid offer for this challenge"], "nothing held: the plain wording");
   } finally {
     s.close();
   }
@@ -986,6 +1022,156 @@ test("a hub that hangs on parse_invoice delays serving at most about a second an
     const t1 = Date.now();
     assert.equal((await s.get("/api/offers/h1")).code, 410);
     assert.ok(Date.now() - t1 < 2500);
+  } finally {
+    s.close();
+  }
+});
+
+test("retire cancels the withdrawn offer's open invoice on the payee node, best effort, and never a paid, held or foreign one", async () => {
+  const H = (b) => "0x" + b.repeat(32);
+  const calls = [];
+  const logs = [];
+  const status = { [H("e5")]: "Open", [H("e6")]: "Received", [H("e7")]: "Open", [H("e8")]: "Open", [H("ea")]: "Open" };
+  const receiver = { async call(method, [{ payment_hash }]) {
+    calls.push([method, payment_hash]);
+    if (payment_hash === H("e8")) throw new Error("payee node down");
+    if (method === "get_invoice") return { status: status[payment_hash], invoice: { data: { payment_hash: payment_hash === H("ea") ? H("eb") : payment_hash } } };
+    if (method === "cancel_invoice") return { status: "Cancelled" };
+    throw new Error("unexpected");
+  } };
+  const { root, catalog } = sweepCatalog([["open", H("e5")], ["received", H("e6")], ["paid", H("e7")], ["down", H("e8")], ["elsewhere", H("e9")], ["mismatch", H("ea")], ["held", H("ec")]],
+    { consumed: ["paid"], receiver, log: (l) => logs.push(l) });
+  const settle = () => new Promise((r) => setTimeout(r, 50));
+  try {
+    assert.equal(catalog.retire("open", "hub_closed_channel"), true, "retire never waits for the cancel");
+    await settle();
+    assert.deepEqual(calls, [["get_invoice", H("e5")], ["cancel_invoice", H("e5")]]);
+    calls.length = 0;
+    assert.equal(catalog.retire("open", "again"), false);
+    await settle();
+    assert.deepEqual(calls, [], "an offer already retired is not cancelled again");
+    catalog.retire("received", "x");
+    catalog.retire("paid", "x");
+    catalog.retire("elsewhere", "x");
+    catalog.retire("mismatch", "x");
+    await settle();
+    assert.deepEqual(calls, [["get_invoice", H("e6")], ["get_invoice", H("ea")]], "only an Open invoice of this payee, unpaid, with the same hash is cancelled");
+    assert.equal(await catalog.cancelInvoice("paid"), "skipped: not a withdrawn unpaid offer");
+    assert.equal(await catalog.cancelInvoice("held"), "skipped: not a withdrawn unpaid offer", "a held offer is never cancelled");
+    assert.equal(await catalog.cancelInvoice("received"), "skipped: the payee reports it Received");
+    assert.equal(await catalog.cancelInvoice("elsewhere"), "skipped: the invoice names another payee");
+    assert.equal(catalog.retire("down", "x"), true, "a payee node error never blocks the retire");
+    await settle();
+    assert.equal(catalog.isRetired("down"), true);
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /invoice cancel for withdrawn offer down failed: payee node down/);
+    calls.length = 0;
+    await catalog.cancelRetired();
+    assert.deepEqual(calls, [["get_invoice", H("e8")]], "only the failed cancel is tried again; settled ones are not asked again");
+    assert.equal(await new Catalog({ challengesDir: root, offersDir: path.join(root, "offers"), consumedFile: path.join(root, "consumed.json"), hub: null, maintainerPubkey: "00" }).cancelInvoice("open"), "skipped: no payee node configured");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a held offer is never cancelled on the payee node, and the hub-status route cancels only what it retires", async () => {
+  const H = (b) => "0x" + b.repeat(32);
+  const calls = [];
+  const receiver = { async call(method, [{ payment_hash }]) {
+    calls.push(method);
+    return { status: "Open", invoice: { data: { payment_hash } } };
+  } };
+  const { root, catalog } = sweepCatalog([["inflight", H("e5")]], { receiver });
+  try {
+    const readyTlc = hubChan({ received_tlc_balance: "0x1", pending_tlcs: [{ payment_hash: H("e5"), status: { Inbound: "AnnounceWaitAck" } }] });
+    assert.deepEqual([...(await heldOffers({ catalog, ids: ["inflight"], list: { channels: [readyTlc] } }))], ["inflight"]);
+    await quarantineTainted({ catalog, answer: { channels: [readyTlc] } });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(calls, [], "holding or sweeping a ready channel cancels nothing");
+    await quarantineTainted({ catalog, answer: { channels: [closedChan({ pending_tlcs: [{ payment_hash: H("e5"), status: { Inbound: "AnnounceWaitAck" } }] })] } });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(calls, ["get_invoice", "cancel_invoice"], "the sweep's retire cancels the invoice");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the Pay-time GET and invoice-status with fresh=1 read the hub's list afresh, at most once a second however many ask", async () => {
+  const listCalls = { n: 0 };
+  let inflight = false;
+  const s = await holdApp(async () => (inflight ? inflightOnReady() : { channels: [] }), { listCalls });
+  try {
+    await s.app.booted;
+    assert.equal((await s.get("/api/offers/h1")).code, 200);
+    const base = listCalls.n;
+    inflight = true;
+    assert.equal((await s.get("/api/offers/h1")).code, 200, "a plain GET uses the shared list");
+    assert.equal(listCalls.n, base);
+    await new Promise((r) => setTimeout(r, 1100));
+    assert.equal((await s.get("/api/offers/h1?fresh=1")).code, 410, "the Pay-time GET saw the payment now in flight");
+    assert.equal(listCalls.n, base + 1);
+    const flood = await Promise.all(Array.from({ length: 20 }, () => s.get("/api/offers/h2?fresh=1")));
+    assert.ok(flood.every((r) => r.code === 200));
+    assert.equal(listCalls.n, base + 1, "a flood of fresh requests within a second asks the hub no more");
+    await new Promise((r) => setTimeout(r, 1100));
+    inflight = false;
+    assert.equal((await s.get("/api/offers/h1/invoice-status?fresh=1")).body.held, false, "invoice-status fresh=1 reads afresh too");
+    assert.equal(listCalls.n, base + 2);
+  } finally {
+    s.close();
+  }
+});
+
+test("the server cancels a withdrawn offer's invoice on the payee node, and never a held one", async () => {
+  const cancels = [];
+  const closedH1 = () => ({ channels: [closedChan({ pending_tlcs: [{ payment_hash: "0x" + "e5".repeat(32), status: { Inbound: "AnnounceWaitAck" } }] }),
+    hubChan({ received_tlc_balance: "0x1", pending_tlcs: [{ payment_hash: "0x" + "e6".repeat(32), status: { Inbound: "AnnounceWaitAck" } }] })] });
+  const s = await holdApp(async () => closedH1(), { researcher: cancels });
+  try {
+    await s.app.booted;
+    for (let i = 0; i < 100 && cancels.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(cancels, ["0x" + "e5".repeat(32)], "the withdrawn offer's invoice was not cancelled");
+    assert.equal((await s.get("/api/offers/h2")).code, 410, "h2 is held");
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(cancels, ["0x" + "e5".repeat(32)], "a held offer's invoice was cancelled");
+  } finally {
+    s.close();
+  }
+});
+
+test("withdrawn offers' invoices are cancelled at boot, a failed cancel is retried by the 5-minute sweep, and a settled one is not asked again", async () => {
+  const cancels = [];
+  cancels.down = true;
+  const s = await holdApp(async () => ({ channels: [] }), { researcher: cancels, retired: { h1: { reason: "operator_seed", at: "2026-12-17T00:00:00.000Z" } } });
+  const wait = async (until) => {
+    for (let i = 0; i < 150 && !until(); i++) await new Promise((r) => setTimeout(r, 20));
+  };
+  try {
+    await s.app.booted;
+    await wait(() => s.app.catalog.cancelSettled.size > 0 || cancels.length > 0);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(cancels.length, 0, "the payee node refused the boot cancel");
+    cancels.down = false;
+    const timer = s.intervals.find(({ ms }) => ms === 5 * 60 * 1000);
+    timer.fn();
+    await wait(() => cancels.length > 0);
+    assert.deepEqual([...cancels], ["0x" + "e5".repeat(32)], "the 5-minute sweep did not retry the failed cancel");
+    timer.fn();
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(cancels.length, 1, "a cancelled invoice is not asked again");
+    assert.equal(s.app.catalog.isRetired("h2"), false);
+  } finally {
+    s.close();
+  }
+});
+
+test("at boot an offer withdrawn before this release has its invoice cancelled", async () => {
+  const cancels = [];
+  const s = await holdApp(async () => ({ channels: [] }), { researcher: cancels, retired: { h2: { reason: "operator_seed", at: "2026-12-17T00:00:00.000Z" } } });
+  try {
+    await s.app.booted;
+    for (let i = 0; i < 150 && cancels.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(cancels, ["0x" + "e6".repeat(32)]);
   } finally {
     s.close();
   }

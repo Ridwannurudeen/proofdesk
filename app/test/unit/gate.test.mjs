@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { closedChannelRow, gateTargets, inFlight, judgeRecovery, recoveryLeft, runSpendStage, setAsideNotFoundLogs, setAsideReadinessLogs, summarisePress, summary } from "../e2e/gate-journey.mjs";
+import { OTHER_OFFER_QUIET_MS, closedChannelRow, gateTargets, inFlight, judgeRecovery, offerHoldLine, recoveryLeft, runSpendStage, setAsideNotFoundLogs, setAsideReadinessLogs, summarisePress, summary, watchOldOffer } from "../e2e/gate-journey.mjs";
 
 const online = { researcherOnline: true };
 const released = "stuck payment released after hub confirmation";
@@ -425,7 +425,7 @@ const closedExit = (extra = {}) => seen({
   state: "abandoned", reason: "channel_closed", pressAnswers: { hub: "closed", payee: "unpaid" }, serverUnpaid: true,
   freshOffer: false, handoffsAfterExit: 0, offerId: "offer-1", oldHash: OLD_HASH, challenge: "chrono-1705",
   deadFlag: "1", deadVisible: true, payOffered: false, deadMessage: closedWords, copyLink: "/app#/c/chrono-1705", offerLinked: false,
-  otherOffer: { payDisabled: true, message: otherWords },
+  otherOffer: { payDisabled: true, message: otherWords, quietMs: 15000, routeLines: 0 },
   stockBefore: { id: "chrono-1705", open: 3, paid: 1 },
   withdrawn: { offerStatus: 410, stock: { id: "chrono-1705", open: 2, paid: 1 } },
   after: { state: "abandoned", reason: "channel_closed", paymentHash: OLD_HASH, resends: 0, deadFlag: "1", sends: 0, resent: 0 },
@@ -456,8 +456,11 @@ test("the closed-channel verdict rejects mixed hub kinds, a missing dead flag, a
     ["dead flag not set", { deadFlag: null }, /dead-channel flag/],
     ["dead message not visible", { deadVisible: false }, /dead-channel message was not visible/],
     ["dead message missing", { deadMessage: null }, /dead-channel message was not shown/],
-    ["other offer lost the dead message", { otherOffer: { payDisabled: true, message: "Pay 2 CKB & open" } }, /dead-channel message was not shown on another offer/],
-    ["other offer Pay not disabled", { otherOffer: { payDisabled: false, message: closedExit().otherOffer.message } }, /Pay was not disabled on another offer/],
+    ["other offer lost the dead message", { otherOffer: { ...closedExit().otherOffer, message: "Pay 2 CKB & open" } }, /dead-channel message was not shown on another offer/],
+    ["other offer still probes its dead channel", { otherOffer: { ...closedExit().otherOffer, routeLines: 5 } }, /reloaded onto another offer logged 5 Fiber route-build line\(s\) within 15 s of the reload: it is still probing its dead channel/],
+    ["other offer not watched", { otherOffer: { payDisabled: true, message: closedExit().otherOffer.message } }, /reloaded onto another offer was not watched for Fiber route-build lines/],
+    ["other offer watched too briefly", { otherOffer: { ...closedExit().otherOffer, quietMs: 5000 } }, /was not watched for Fiber route-build lines/],
+    ["other offer Pay not disabled", { otherOffer: { ...closedExit().otherOffer, payDisabled: false } }, /Pay was not disabled on another offer/],
     ["other offer check failed", { otherOffer: { error: "Timeout 120000ms exceeded" } }, /another offer in the closed-channel browser could not be checked: Timeout/],
     ["other offer never checked", { otherOffer: null }, /another offer in the closed-channel browser could not be checked/],
     ["Pay offered on the closed offer", { payOffered: true }, /Pay was offered on the closed-channel offer/],
@@ -481,7 +484,7 @@ test("the closed-channel verdict rejects mixed hub kinds, a missing dead flag, a
     ["link to another challenge", { copyLink: "/app#/c/molecule-117" }, /does not link the challenge page/],
     ["no link", { copyLink: null }, /does not link the challenge page/],
     ["withdrawn offer still linked", { offerLinked: true }, /still links the withdrawn offer/],
-    ["other offer speaks of a payment", { otherOffer: { payDisabled: true, message: `${otherWords} Your payment did not go through.` } }, /speaks of a payment it never had/],
+    ["other offer speaks of a payment", { otherOffer: { ...closedExit().otherOffer, message: `${otherWords} Your payment did not go through.` } }, /speaks of a payment it never had/],
     ["old offer not withdrawn", { withdrawn: { ...closedExit().withdrawn, offerStatus: 200 } }, /old offer was not withdrawn/],
     ["withdrawal not read", { withdrawn: { error: "fetch failed" } }, /withdrawn offer could not be checked: fetch failed/],
     ["withdrawal never checked", { withdrawn: undefined }, /withdrawn offer could not be checked/],
@@ -654,10 +657,10 @@ function stubPage(evaluations, text = closedExit().otherOffer.message) {
   };
 }
 
-async function runClosedRow({ open = 1, bought = { records: 1, offerId: "offer-2", challengeId: "chrono-1705", paymentHash: NEW_HASH, state: "settled", sends: 1 }, openFresh, offerStatus = 410 } = {}) {
+async function runClosedRow({ open = 1, bought = { records: 1, offerId: "offer-2", challengeId: "chrono-1705", paymentHash: NEW_HASH, state: "settled", sends: 1 }, openFresh, offerStatus = 410, otherLogs = [], earlierLogs = [] } = {}) {
   const resumed = stubPage([false, { ...closedExit().after }]);
   const freshPage = stubPage([bought]);
-  const result = { kind: "interrupted", challenge: "chrono-1705", throttled: true, handoffRequests: 0, consoleErrors: ["reopened"],
+  const result = { kind: "interrupted", challenge: "chrono-1705", throttled: true, handoffRequests: 0, consoleErrors: ["reopened", ...earlierLogs],
     errors: [], failedRequests: [], blockedRequests: [], recovery: {} };
   const log = {};
   const asked = [];
@@ -670,6 +673,8 @@ async function runClosedRow({ open = 1, bought = { records: 1, offerId: "offer-2
     pollOldInvoice: async () => ({ poll: oldInvoicePoll(), log: { checks: oldInvoicePoll().checks } }),
     inventory: async () => ({ offers: [{ id: "chrono-1705", ...(purchased ? { open: 1, paid: 2 } : { open: 2, paid: 1 }) }, { id: "molecule-117", open, paid: 0 }] }),
     navigate: async (page, url) => page.calls.push(["navigate", url]),
+    // The reloaded page logs `otherLogs` while the gate watches it.
+    wait: async (page, ms) => { page.calls.push(["wait", ms]); result.consoleErrors.push(...otherLogs); },
     pressPay: async (page, view) => {
       view.readinessRetried = true;
       view.consoleBeforePay = view.consoleErrors.length;
@@ -695,7 +700,9 @@ test("closedChannelRow runs end to end on stubs: checks the withdrawal, reloads 
   assert.deepEqual(result.recovery.withdrawn, { offerStatus: 410, stock: { id: "chrono-1705", open: 2, paid: 1 } });
   assert.deepEqual(log.oldInvoice.checks, oldInvoicePoll().checks);
   assert.deepEqual(resumed.calls.slice(0, 2), [["navigate", "https://example.test/app#/c/molecule-117"], ["reload"]]);
-  assert.deepEqual(result.recovery.otherOffer, { payDisabled: true, message: closedExit().otherOffer.message });
+  assert.deepEqual(result.recovery.otherOffer, { payDisabled: true, message: closedExit().otherOffer.message, quietMs: 15000, routeLines: 0 });
+  assert.equal(OTHER_OFFER_QUIET_MS, 15000);
+  assert.deepEqual(resumed.calls[resumed.calls.findIndex(([step]) => step === "reload") + 3], ["wait", 15000], "the reloaded page was not watched for 15 s after the Pay check");
   assert.deepEqual(result.otherOfferConsole, { from: 1, to: 1, readinessRetried: false });
   assert.deepEqual(freshPage.calls[0], ["navigate", "https://example.test/app#/c/chrono-1705"], "the new context opens the challenge page, not the old offer");
   assert.ok(freshPage.calls.some(([step]) => step === "verifyOpened"));
@@ -736,4 +743,50 @@ test("closedChannelRow skips the other offer when its challenge has none open, a
   assert.deepEqual([failed.out.second.bought, failed.out.second.error, failed.out.second.claims], [false, "browserType.newContext: failed", 0]);
   assert.deepEqual(failed.result.recovery.after, closedExit().after, "the old page is still read after a failed new purchase");
   assert.throws(() => judgeRecovery(closedExit({ second: failed.out.second })), /could not be bought in a fresh browser: browserType.newContext: failed/);
+});
+
+test("the old-offer hold is watched for 60 s after the tab closes and only logged, never judged", async () => {
+  const clock = () => {
+    let t = 0;
+    return { now: () => t, sleep: async (ms) => { t += ms; } };
+  };
+  const ok = { status: 200, error: "" };
+  const inFlight = { status: 410, error: "a payment to this offer is in flight through the Proofdesk hub, so it is not on sale right now." };
+  const withdrawn = { status: 410, error: "this offer has been withdrawn: a payment to it is held on a payment channel the Proofdesk hub closed" };
+  const answers = (list) => {
+    const asked = [];
+    return { asked, read: async (base, pathname) => {
+      asked.push(pathname);
+      const next = list.length > 1 ? list.shift() : list[0];
+      if (next instanceof Error) throw next;
+      return next;
+    } };
+  };
+  const held = answers([ok, ok, inFlight]);
+  assert.deepEqual(await watchOldOffer("http://x", "chrono-1705-a", { ...held, ...clock() }), { goneAtMs: 4000, kind: "held", checks: 3, last: 410 });
+  assert.deepEqual(held.asked, Array(3).fill("/api/offers/chrono-1705-a"));
+  assert.equal((await watchOldOffer("http://x", "chrono-1705-a", { ...answers([withdrawn]), ...clock() })).kind, "withdrawn", "a withdrawal is told apart from a hold");
+  const never = answers([ok]);
+  const quiet = await watchOldOffer("http://x", "chrono-1705-a", { ...never, ...clock() });
+  assert.deepEqual(quiet, { goneAtMs: null, kind: null, checks: 31, last: 200 }, "polled every 2 s for 60 s, then gave up without failing");
+  const broken = answers([new Error("socket hang up"), inFlight]);
+  assert.deepEqual(await watchOldOffer("http://x", "chrono-1705-a", { ...broken, ...clock() }), { goneAtMs: 2000, kind: "held", checks: 2, last: 410 }, "an error is recorded, never thrown");
+  assert.equal(offerHoldLine({ goneAtMs: 4000, kind: "held", checks: 3, last: 410 }), "; old offer GET 410 (held) 4 s after the tab closed (observation)");
+  assert.match(offerHoldLine(quiet), /not 410 within 60 s .* last 200 after 31 checks \(observation, unproven hold\)/);
+  assert.equal(offerHoldLine(undefined), "");
+});
+
+
+test("the closed-channel browser's page reloaded onto another offer must log no Fiber route-build line for 15 s; other lines and earlier ones are not counted here", async () => {
+  const probing = await runClosedRow({ otherLogs: [...routeLogs, "an unrelated console line"] });
+  assert.equal(probing.result.recovery.otherOffer.routeLines, routeLogs.length);
+  assert.throws(() => judgeRecovery(closedExit({ second: probing.out.second, otherOffer: probing.result.recovery.otherOffer,
+    after: probing.result.recovery.after, withdrawn: probing.result.recovery.withdrawn })), /logged 5 Fiber route-build line\(s\) within 15 s of the reload/);
+  const quiet = await runClosedRow({ otherLogs: ["an unrelated console line"] });
+  assert.equal(quiet.result.recovery.otherOffer.routeLines, 0, "a line of another shape counts as a route-build line");
+  assert.ok(quiet.result.consoleErrors.includes("an unrelated console line"), "the other line still reaches the console rule");
+  const earlier = await runClosedRow({ earlierLogs: routeLogs });
+  assert.equal(earlier.result.recovery.otherOffer.routeLines, 0, "lines logged before the reload were counted");
+  const skipped = await runClosedRow({ open: 0 });
+  assert.ok(!skipped.resumed.calls.some(([step]) => step === "wait"), "a skipped check still waited");
 });

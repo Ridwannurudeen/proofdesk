@@ -256,7 +256,7 @@ test("rapid repeat activations during a check create exactly one intent and one 
   const gate = stats.recheck = defer();
   await pay.scrollIntoViewIfNeeded();
   const p = await pay.boundingBox();
-  const checking = page.waitForRequest(origin+"/api/offers/wording-example");
+  const checking = page.waitForRequest(origin+"/api/offers/wording-example?fresh=1");
   await page.mouse.click(p.x+5,p.y+5);
   await checking;
   assert.equal(await pay.isDisabled(),true);
@@ -273,12 +273,12 @@ test("navigating away while an offer is rechecked abandons that click", async t 
   await setup.click();
   await ready();
   const gate = stats.recheck = defer();
-  const checking = page.waitForRequest(origin+"/api/offers/wording-example");
+  const checking = page.waitForRequest(origin+"/api/offers/wording-example?fresh=1");
   await pay.click();
   await checking;
   await page.evaluate(() => {location.hash="#/maintainer";});
   await page.getByText("Other screen",{exact:true}).waitFor();
-  const finished = page.waitForResponse(origin+"/api/offers/wording-example");
+  const finished = page.waitForResponse(origin+"/api/offers/wording-example?fresh=1");
   gate.resolve();
   await finished;
   // Wait for that asynchronous check to return before asserting that it did not send.
@@ -292,7 +292,7 @@ test("losing a ready channel during confirmation requires fresh review, even if 
   await setup.click();
   await ready();
   const gate = stats.recheck = defer();
-  const checking = page.waitForRequest(origin+"/api/offers/wording-example");
+  const checking = page.waitForRequest(origin+"/api/offers/wording-example?fresh=1");
   await pay.click();
   await checking;
   await page.evaluate(() => {window.paymentFixture.connected=false;});

@@ -67,6 +67,8 @@ export async function createApp(cfg, { admin = null } = {}) {
     hub,
     maintainerPubkey,
     visitors,
+    receiver,
+    researcherPubkey: cfg.researcherPubkey,
   });
   const jobs = new JobQueue({ file: path.join(cfg.poolDir, "jobs.json"), maxWaiting: cfg.jobsMaxWaiting });
   const challengeLimiter = new RateLimit(cfg.challengesPerIpPerHour, 60 * 60 * 1000);
@@ -116,8 +118,11 @@ export async function createApp(cfg, { admin = null } = {}) {
   const hubStatusLimiter = new RateLimit(60, 60 * 1000);
   // The hub's channel list, shared by the hold (reused for 5 s) and the sweep (read fresh).
   const channelList = new HubChannelList({ hub: new Hub(cfg.hubRpc, { timeoutMs: 2000 }) });
+  // At most one fresh hub read a second for requests that ask for one (the Pay press); past that
+  // they get the shared list, so a flood of fresh requests cannot hammer the hub.
+  const freshListLimiter = new RateLimit(1, 1000);
   // Unpaid offers among `ids` held off sale while a payment to their hash is in flight on the hub.
-  const heldIn = async (ids) => heldOffers({ catalog, ids, list: await channelList.read() });
+  const heldIn = async (ids, fresh = false) => heldOffers({ catalog, ids, list: await channelList.read({ fresh: fresh && freshListLimiter.take("hub") }) });
   // Withdraws offers whose payment hash a channel the hub closed (or is closing) still holds: at
   // boot, every 5 minutes, and with each channel list a hub-status request reads. One run at a
   // time; a list that arrives during a run is not swept (the next one is).
@@ -128,8 +133,11 @@ export async function createApp(cfg, { admin = null } = {}) {
     channelList.seen(r);
     quarantine(r);
   } });
+  // After each boot or timed sweep, cancels on the payee node the invoices of withdrawn offers not
+  // yet cancelled (all at boot, then those whose cancel failed). Never awaited by serving.
   const booted = quarantine();
-  const quarantineTimer = setInterval(() => quarantine(), 5 * 60 * 1000);
+  booted.then(() => catalog.cancelRetired());
+  const quarantineTimer = setInterval(() => quarantine().then(() => catalog.cancelRetired()), 5 * 60 * 1000);
   quarantineTimer.unref();
   const routeHealth = new RouteHealth({
     hub,
@@ -499,6 +507,7 @@ export async function createApp(cfg, { admin = null } = {}) {
       const exclude = (url.searchParams.get("exclude") ?? "").split(",").filter(validId).slice(0, 100);
       const held = await heldIn(catalog.offerIds(id).filter((o) => catalog.isOpen(o)));
       const next = catalog.next(id, [...exclude, ...held]);
+      if (!next && held.size > 0) return json(res, 404, { error: "a payment to an offer for this challenge is in progress through the Proofdesk hub, so no offer is on sale right now. Try again in a few minutes.", held: true });
       return next ? json(res, 200, next) : json(res, 404, { error: "no unpaid offer for this challenge" });
     }
     m = /^\/api\/offers\/([^/]+)\/(receipt\.bin|meta\.json)$/.exec(p);
@@ -512,7 +521,7 @@ export async function createApp(cfg, { admin = null } = {}) {
     if (get && m) {
       const offer = catalog.readOffer(m[1]);
       if (offer && catalog.isRetired(m[1]) && !catalog.isConsumed(m[1])) return json(res, 410, { error: "this offer has been withdrawn: a payment to it is held on a payment channel the Proofdesk hub closed, so it must not be paid again. Open the challenge for a fresh offer." });
-      if (offer && catalog.isOpen(m[1]) && (await heldIn([m[1]])).has(m[1])) return json(res, 410, { error: "a payment to this offer is in flight through the Proofdesk hub, so it is not on sale right now. Open the challenge for a fresh offer." });
+      if (offer && catalog.isOpen(m[1]) && (await heldIn([m[1]], url.searchParams.get("fresh") === "1")).has(m[1])) return json(res, 410, { error: "a payment to this offer is in flight through the Proofdesk hub, so it is not on sale right now. Open the challenge for a fresh offer." });
       return offer ? json(res, 200, offer) : json(res, 404, { error: "unknown offer" });
     }
     m = /^\/api\/offers\/([^/]+)\/settled$/.exec(p);
@@ -534,7 +543,7 @@ export async function createApp(cfg, { admin = null } = {}) {
       // `withdrawn` and `held`: the offer is off sale for good, or while a payment to its hash is
       // in flight on the hub; the page never sends that payment again in either case.
       const withdrawn = catalog.isRetired(offerId);
-      const held = !withdrawn && (await heldIn([offerId])).has(offerId);
+      const held = !withdrawn && (await heldIn([offerId], fresh)).has(offerId);
       return json(res, 200, { ...(await payeeStatus.check(offerId, { fresh })), withdrawn, held });
     }
     // Whether the hub sees anything in flight on one buyer channel, or has closed it holding only
@@ -631,8 +640,8 @@ export async function createApp(cfg, { admin = null } = {}) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const cfg = loadConfig();
   const { server, pool, maintainerPubkey, catalog, booted } = await createApp(cfg);
-  // The boot quarantine sweep finishes (or fails safe) before any offer is served, but never
-  // delays serving by more than 10 s.
+  // Serving starts once the boot quarantine sweep finishes (or fails safe), or after 10 s,
+  // whichever comes first: the wait for the sweep is capped at 10 s.
   await withinBootBudget(booted);
   for (const id of catalog.refused()) {
     console.warn(`refusing challenge ${id}: its id or maintainer_pubkey does not match this server's maintainer key`);

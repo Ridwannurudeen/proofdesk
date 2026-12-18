@@ -134,12 +134,28 @@ the hub answers again; a failed read is reused for 5 s, so a hub that hangs dela
 request every 5 s, by up to 2 s. Each invoice parse for the hold gets 1 s, and one that runs out
 counts as unparsed. A held offer still counts in `offers_open`. `invoice-status` also returns
 `withdrawn` and `held`, and the page never sends a payment again for an offer that is either.
-Withdrawing or holding an offer only stops the server serving it: someone who already holds its
-invoice (an open page, a copied invoice) can still pay it with their own node, and nothing here
-can prevent that. The boot sweep runs before serving, but never delays serving by more than 10 s.
-Offers known to be tainted that the hub no longer lists can be retired by hand, with the service
-stopped (the server rewrites `retired.json` from memory): `node deploy/retire-offers.mjs <id>...`
-(see `deploy/gate.md`).
+Holding an offer only stops the server serving it. Withdrawing one also cancels its invoice on the
+researcher (payee) node, best effort and without delaying the withdrawal: through the payee's
+loopback RPC (`PROOFDESK_RESEARCHER_RPC`), `get_invoice` must report it `Open` with the same hash
+and the invoice must name that payee, and then `cancel_invoice` runs; a paid or held offer is never
+cancelled. An error is logged, and the cancel is tried again after the boot sweep (for every
+withdrawn unpaid offer, so offers withdrawn before this release are covered) and after each 5-minute
+sweep, until the payee node gives an answer. A Fiber node fails an incoming payment to a
+cancelled invoice, so the payee then never releases the preimage, even to someone who already holds
+the invoice (an open page, a copied invoice) and pays it from their own node. Until that cancel
+succeeds, and for a held offer, such a person can still pay it. The page also stops showing the
+invoice (under "Pay from your own node" and in the evidence drawer) while this browser has a
+purchase of the offer short of settled, the dead-channel flag is set, or the server has said the
+offer is withdrawn or held. The Pay-time recheck (`GET /api/offers/<id>?fresh=1`) and
+`invoice-status?fresh=1` read the hub's list afresh, at most one hub read a second for all such
+requests together; past that they use the shared list, and a failed fresh read keeps a list still
+within its 5 s. When `/api/offers/next` has nothing to
+serve only because offers are held, its 404 carries `held: true` and says a payment is in progress
+and to try again in a few minutes. The boot sweep runs before serving, but never delays serving by
+more than 10 s. Offers known to be tainted that the hub no longer lists can be retired by hand, as
+the service user and with the service stopped (the server rewrites `retired.json` from memory):
+`runuser -u proofdesk -- node --env-file=/etc/proofdesk/server.conf deploy/retire-offers.mjs <id>...`
+(see `deploy/gate.md`); it also cancels each offer's invoice, and refuses to run as root.
 A `closed` answer shows "Set this payment aside"; the press stays on the offer, stores
 `abandoned` with `reason: "channel_closed"` (`"channel_closed_empty"` when the hub's list
 showed no pending payment on the closed channel, so nothing was withdrawn) and sets `proofdesk.channel-closed`
@@ -150,11 +166,13 @@ it again by mistake, that buying a report needs another browser profile or a new
 chain by the network. It links the challenge page, never the withdrawn offer. While that flag
 is set, every offer in that browser without a purchase record has Pay disabled, offers no
 channel setup and says this browser's payment channel was closed by the hub; a purchase in
-flight or settled keeps its own controls and report. The page still prepares the funded node's
-existing channel when it loads, which claims no new channel. The flag is not cleared
+flight or settled keeps its own controls and report. On load the page prepares the funded
+node's existing channel only while a purchase is in flight on it: with the flag set and none in
+flight it runs no readiness checks (no route dry runs). The flag is not cleared
 automatically. Not yet proven: whether the stuck payment can still complete on chain later in
 real conditions (the withdrawal keeps its hash from being paid again through this server, which
-is what would let the hub claim it, but not by someone who already holds the invoice), that the
+is what would let the hub claim it, and cancels the invoice on the payee node, which has not yet
+been run against a live node), that the
 hub's list shows the buyer's TLC as pending on the ready channel during the minute before the
 close (the hold relies on it; no live run has recorded that list), and a purchase from a new
 browser identity after a closed channel, which has not yet passed a live run. A stuck payment whose own channel this browser's node no longer shows

@@ -93,6 +93,10 @@ export function setAsideReadinessLogs(result) {
   }
 }
 
+// How long the closed-channel browser's page, reloaded onto another offer, is watched for Fiber
+// route-build lines. Its channel is dead, so the page runs no readiness dry runs at all.
+export const OTHER_OFFER_QUIET_MS = 15000;
+
 const fiberNotFoundLog = /^(?:%cERROR%c crates\/fiber-lib\/src\/(?:fiber|rpc)\/payment\.rs:\d+%c |ErrorObject \{ )/;
 // Matches the strict not-found text that app/web/js/node.js `isNotFound` recognises.
 const isStrictNotFound = (line) => /payment session not found/i.test(line);
@@ -246,6 +250,10 @@ export function judgeRecovery(r) {
           "the dead-channel message was not shown on another offer in the closed-channel browser");
         assert.doesNotMatch(other.message, /your payment did not|did not go through|nothing was paid/i,
           "another offer's dead-channel message speaks of a payment it never had");
+        assert.ok(Number.isInteger(other.routeLines) && other.quietMs >= OTHER_OFFER_QUIET_MS,
+          "the closed-channel browser's page reloaded onto another offer was not watched for Fiber route-build lines");
+        assert.equal(other.routeLines, 0, `the closed-channel browser's page reloaded onto another offer logged ${other.routeLines} Fiber ` +
+          `route-build line(s) within ${other.quietMs / 1000} s of the reload: it is still probing its dead channel`);
       }
       assert.ok(!r.freshOffer, "the closed-channel press navigated to a fresh offer instead of staying on the offer");
       assert.equal(r.serverUnpaid, true, "the server does not report the old offer unpaid");
@@ -384,7 +392,15 @@ function interruptionLine(log) {
     `${log.samples.length} samples over ${s(last?.at)}; last ${said(last)}, offered TLC ${offered(last)}` +
     `${log.resendPressedAt != null ? `; resend pressed at ${s(log.resendPressedAt)}` : ""}` +
     `${log.exitPressedAt != null ? `; start-over pressed at ${s(log.exitPressedAt)}, hub ${log.pressAnswers?.hub ?? "unlogged"}, payee ${log.pressAnswers?.payee ?? "unlogged"}` : ""}` +
-    presses + oldInvoice;
+    presses + oldInvoice + offerHoldLine(log.offerHold);
+}
+
+// The old-offer observation for the recovery log (never part of a verdict).
+export function offerHoldLine(hold) {
+  if (!hold) return "";
+  return hold.goneAtMs != null
+    ? `; old offer GET 410 (${hold.kind}) ${round(hold.goneAtMs / 1000)} s after the tab closed (observation)`
+    : `; old offer GET not 410 within 60 s of the tab closing, last ${hold.last} after ${hold.checks} checks (observation, unproven hold)`;
 }
 
 async function json(base, pathname) {
@@ -398,6 +414,39 @@ async function httpStatus(base, pathname) {
   const res = await fetch(new URL(pathname, base), { redirect: "error", signal: AbortSignal.timeout(15000) });
   await res.body?.cancel();
   return res.status;
+}
+
+// A logged observation, never a verdict: after the paying tab is closed, how soon the old offer's
+// own GET answers 410, and whether it said "held" (a payment to it in flight on the hub) or
+// "withdrawn". The hold rests on the hub listing that payment as pending, which no live run has
+// shown yet, so this only records what happened. Polls every `everyMs` for at most `budgetMs`;
+// never throws.
+export async function watchOldOffer(base, offerId, { read = offerAnswer, budgetMs = 60000, everyMs = 2000, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  const start = now();
+  let checks = 0;
+  while (true) {
+    let answer;
+    try {
+      answer = await read(base, `/api/offers/${encodeURIComponent(offerId)}`);
+    } catch (error) {
+      answer = { status: `error ${clean(error.message.split("\n")[0])}`, error: "" };
+    }
+    const at = now() - start;
+    checks++;
+    if (answer.status === 410) {
+      const kind = /in flight/.test(answer.error) ? "held" : /withdrawn/.test(answer.error) ? "withdrawn" : "other";
+      return { goneAtMs: at, kind, checks, last: 410 };
+    }
+    if (at + everyMs > budgetMs) return { goneAtMs: null, kind: null, checks, last: answer.status };
+    await sleep(everyMs);
+  }
+}
+
+// One GET's status and error text.
+async function offerAnswer(base, pathname) {
+  const res = await fetch(new URL(pathname, base), { redirect: "error", signal: AbortSignal.timeout(15000) });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, error: typeof body?.error === "string" ? body.error : "" };
 }
 
 // The stock challenge the catalogue features (the first with an open offer, as the app picks it).
@@ -710,6 +759,10 @@ export async function closedChannelRow(s, io) {
       result.otherOfferConsole = { from, to: result.consoleErrors.length,
         readinessRetried: await resumed.evaluate(() => Object.values(window.__pdTimings?.channelReadiness?.dryRuns ?? {})
           .some(({ first, success }) => Boolean(first?.error) && success != null && success.at > first.at)) };
+      // Every Fiber route-build line the page logs from its reload to the end of the watch counts.
+      await io.wait(resumed, OTHER_OFFER_QUIET_MS);
+      result.recovery.otherOffer.quietMs = OTHER_OFFER_QUIET_MS;
+      result.recovery.otherOffer.routeLines = result.consoleErrors.slice(from).filter((line) => fiberRouteLog.test(line)).length;
     }
   } catch (error) {
     result.recovery.otherOffer = { error: clean(error.message.split("\n")[0]) };
@@ -801,6 +854,7 @@ async function interrupted(page, open, close, result, base, openFresh) {
   // Closing the context preserves the live profile's IndexedDB without copying
   // it while the node may still be writing. Open the profile only after close.
   await close();
+  const offerHold = watchOldOffer(base, offerId);
   assert.ok(interruption.successMs === null && ["intent", "sent"].includes(interruption.state),
     "payment reached a terminal state before the context could close");
   assert.ok(interruption.funded && interruption.sends === 1 && paymentHash, "missing funded payment intent");
@@ -1007,6 +1061,7 @@ async function interrupted(page, open, close, result, base, openFresh) {
     log.pressAnswers = result.recovery.pressAnswers = lastPress
       ? (({ hub, payee }) => ({ hub, payee }))(summarise(lastPress.press)) : null;
   }
+  log.offerHold = await offerHold;
   let freshOffer = false;
   let serverUnpaid = null;
   let fresh = null;
@@ -1059,7 +1114,7 @@ async function interrupted(page, open, close, result, base, openFresh) {
   } else if (closedRow) {
     ({ serverUnpaid, second } = await closedChannelRow(
       { resumed, base, result, offerId, paymentHash, buyerChannel, reopenedAt, log, handoffsAtPress },
-      { json, status: httpStatus, pollOldInvoice, inventory, navigate, pressPay, verifyOpened, openFresh }));
+      { json, status: httpStatus, pollOldInvoice, inventory, navigate, pressPay, verifyOpened, openFresh, wait: (page, ms) => page.waitForTimeout(ms) }));
   } else if (!(await opened.isVisible()) && buyerChannel) {
     // Whether the hub saw anything of a payment still stuck at the end, for the report.
     result.hubAtEnd = await json(base, `/api/offers/${encodeURIComponent(offerId)}/hub-status?channel=${encodeURIComponent(buyerChannel)}&fresh=1`)

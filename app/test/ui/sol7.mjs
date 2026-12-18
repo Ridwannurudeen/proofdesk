@@ -1367,6 +1367,8 @@ test("Interrupted payment: feeCap saved at begin() is reused on resend, and miss
     localStorage.setItem("fixture.balance", "1000000000");
   }, saved.payment_hash);
   await page.reload();
+  // The reloaded page reads its config asynchronously; raise the fee only once it is loaded.
+  await page.waitForFunction(() => window.proofdesk?.state.cfg != null);
   await page.evaluate(() => { window.proofdesk.state.cfg.hubFeePpm = 50000; });
   await resendButton(page).waitFor();
   await resendButton(page).click();
@@ -2037,11 +2039,15 @@ test("A Pay press on an offer the server withdrew after it was checked is refuse
   const { page, stats } = await fixture(t);
   await page.goto(app + "#/c/chrono-1705");
   await review(page);
+  assert.equal(await page.locator("main details.own-node").isVisible(), true);
   stats.retired = new Set(["chrono-1705-0", "chrono-1705-1", "chrono-1705-2"]);
   await buy(page);
   await page.locator("main .pay").filter({ hasText: /this offer has been withdrawn/ }).waitFor();
   assert.equal(await sentCount(page), 0);
   assert.deepEqual(await page.evaluate(() => window.proofdesk.purchases.all(localStorage)), []);
+  assert.equal(await page.locator("main details.own-node").isVisible(), false, "the refused offer's invoice is still offered for another node");
+  await page.getByRole("button", { name: "Open the evidence" }).click();
+  assert.equal((await page.locator("#evidence").textContent()).includes("fixture-invoice-chrono-1705-"), false, "the evidence drawer still shows the refused offer's invoice");
 });
 
 // The dead-channel flag left by a closed-channel set-aside on another offer disables paying only
@@ -2090,6 +2096,52 @@ test("Stuck payment: with the dead-channel flag set, a stuck sent payment keeps 
   assert.equal(await pay(page).count(), 0);
   assert.equal((await resumedRecord(page)).state, "sent");
   assert.equal(await sentCount(page), 0);
+});
+
+// A browser whose channel the hub closed has nothing to make ready: its node runs no readiness
+// checks (no route dry runs) on boot, on the reload onto another offer, or in a second tab, while a
+// profile without the flag still prepares its channel at boot.
+// A page that never loads the node module (a second tab) has no call log and probes nothing.
+const dryRuns = (page) => page.evaluate(() => (window.fixturePayments ?? []).filter(({ dry_run }) => dry_run).length);
+test("Dead channel: with the flag set and no purchase in flight, boot runs no readiness dry runs, even on another offer and in a second tab", async (t) => {
+  for (const flagged of [false, true]) {
+    const { page, stats } = await resumeSent(t, { routing: "trampoline", record: { state: "abandoned", reason: flagged ? "channel_closed" : null },
+      items: flagged ? closedFlag : {} });
+    await page.goto(app + "#/c/molecule-117");
+    await page.reload();
+    await review(page);
+    if (!flagged) {
+      await page.waitForFunction(() => window.fixturePayments.some(({ dry_run }) => dry_run));
+      continue;
+    }
+    await page.waitForTimeout(3000);
+    assert.equal(await dryRuns(page), 0, "the dead channel was probed");
+    assert.equal(await page.evaluate(() => window.__pdTimings.channelReadiness ?? null), null);
+    assert.equal(await page.evaluate(() => window.proofdesk.state.usable), false);
+    assert.equal(await pay(page).isDisabled(), true);
+    assert.match(await progressText(page), deadWords);
+    assert.equal(stats.handoffs, 0);
+    const second = await page.context().newPage();
+    await second.goto(app + "#/c/molecule-117");
+    await second.getByText(/already open in another tab/).waitFor();
+    await second.waitForTimeout(1500);
+    assert.equal(await dryRuns(second), 0, "the second tab probed the dead channel");
+    assert.equal(await dryRuns(page), 0);
+  }
+});
+
+test("Dead channel: a purchase settled after the flag was set opens its report on reload without any readiness dry run", async (t) => {
+  const { page } = await resumeSent(t, { routing: "trampoline", items: closedFlag });
+  await resendButton(page).waitFor();
+  assert.ok(await dryRuns(page) > 0, "a payment in flight on the channel still gets its readiness checks");
+  await resendButton(page).click();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  assert.equal((await resumedRecord(page)).state, "settled");
+  await page.reload();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  await page.waitForTimeout(3000);
+  assert.equal(await dryRuns(page), 0, "the settled purchase's reload probed the dead channel");
+  assert.equal(await page.evaluate(() => window.fixturePayments.filter(({ dry_run }) => !dry_run).length), 0, "the reload sent a payment");
 });
 
 // Why a channel this browser's own node no longer shows ready is never set aside: every local
@@ -2365,4 +2417,100 @@ test("8. Rust regression test download appears after a report opens and contains
     assert.deepEqual(pageErrors, []);
     await context.close();
   }
+});
+
+// The own-node option and the evidence drawer show the invoice only to a visitor who can pay it once.
+const ownNode = (page) => page.locator("main details.own-node");
+async function evidenceShowsInvoice(page, invoice) {
+  await page.getByRole("button", { name: "Open the evidence" }).click();
+  const text = await page.locator("#evidence").textContent();
+  await page.locator("#evidence-close").click();
+  return text.includes(invoice);
+}
+
+test("Own node: a fresh visitor on an offer on sale sees the invoice, and it hides once this browser has a purchase of it", async (t) => {
+  const { page } = await fixture(t);
+  await page.goto(app + "#/o/chrono-1705/chrono-1705-0");
+  await review(page);
+  assert.equal(await ownNode(page).isVisible(), true);
+  assert.equal(await evidenceShowsInvoice(page, "fixture-invoice-chrono-1705-0"), true);
+  await page.evaluate(() => {
+    localStorage.setItem("proofdesk.purchase.chrono-1705-0", JSON.stringify({ offer_id: "chrono-1705-0", challenge_id: "chrono-1705", payment_hash: "00", invoice: "fixture-invoice-chrono-1705-0", route: "browser", state: "intent", created_at: new Date().toISOString() }));
+    window.proofdesk.state.repaintPay();
+  });
+  assert.equal(await ownNode(page).isVisible(), false, "the invoice stays offered after a purchase began");
+  assert.equal(await evidenceShowsInvoice(page, "fixture-invoice-chrono-1705-0"), false);
+});
+
+for (const [label, record, items] of [
+  ["a sent payment", {}, {}],
+  ["a payment set aside after the hub closed the channel", { state: "abandoned", reason: "channel_closed" }, { "proofdesk.channel-closed": "1" }],
+  ["a failed payment", { state: "failed", error: "x" }, {}],
+]) {
+  test(`Own node: ${label} hides the invoice from the own-node option and the evidence drawer`, async (t) => {
+    const { page } = await resumeSent(t, { record, items });
+    await review(page);
+    await page.waitForTimeout(500);
+    assert.equal(await ownNode(page).isVisible(), false);
+    assert.equal(await evidenceShowsInvoice(page, `fixture-invoice-${resumedOffer}`), false);
+    assert.match(await page.getByRole("button", { name: "Open the evidence" }).textContent(), /evidence/);
+  });
+}
+
+test("Own node: the dead-channel flag hides the invoice on another offer, and a withdrawn offer is never shown", async (t) => {
+  const { page, stats } = await fixture(t);
+  await page.goto(app);
+  await page.evaluate(() => localStorage.setItem("proofdesk.channel-closed", "1"));
+  await page.goto(app + "#/o/chrono-1705/chrono-1705-1");
+  await review(page);
+  assert.equal(await ownNode(page).isVisible(), false);
+  assert.equal(await evidenceShowsInvoice(page, "fixture-invoice-chrono-1705-1"), false);
+  await page.evaluate(() => localStorage.removeItem("proofdesk.channel-closed"));
+  stats.retired = new Set(["chrono-1705-2"]);
+  await page.goto(app + "#/o/chrono-1705/chrono-1705-2");
+  await page.getByRole("heading", { name: "No offer to buy yet" }).waitFor();
+  assert.equal(await ownNode(page).count(), 0);
+  assert.equal(await page.locator("main").textContent().then((x) => x.includes("fixture-invoice-chrono-1705-2")), false);
+});
+
+test("Own node: a server answer that the offer is withdrawn or held hides the invoice", async (t) => {
+  for (const flag of ["withdrawn", "held"]) {
+    const { page } = await resumeSent(t, { payeeStatus: flag, record: { state: "intent" } });
+    await review(page);
+    await page.evaluate(() => localStorage.removeItem("proofdesk.purchase.chrono-1705-0"));
+    await page.evaluate(({ id, flag }) => {
+      window.proofdesk.state.payeeStatus.set(id, { status: "unpaid", offSale: flag === "held", at: performance.now() });
+      if (flag === "withdrawn") window.proofdesk.state.hubStatus.set(id, { status: "closed", at: performance.now(), withdrawn: true });
+      window.proofdesk.state.repaintPay();
+    }, { id: resumedOffer, flag });
+    assert.equal(await ownNode(page).isVisible(), false, flag);
+    assert.equal(await evidenceShowsInvoice(page, `fixture-invoice-${resumedOffer}`), false, flag);
+  }
+});
+
+test("No offer while a payment is in progress says so, and a plain empty stock keeps its own wording", async (t) => {
+  const { page } = await fixture(t);
+  const held = "a payment to an offer for this challenge is in progress through the Proofdesk hub, so no offer is on sale right now. Try again in a few minutes.";
+  await page.route("**/api/offers/next?**", (route) => route.fulfill({ status: 404, json: { error: held, held: true } }));
+  await page.goto(app + "#/c/chrono-1705");
+  await page.getByRole("heading", { name: "A payment is in progress" }).waitFor();
+  assert.equal(await page.locator("main .notice").first().textContent(), held);
+  await page.unroute("**/api/offers/next?**");
+  await page.route("**/api/offers/next?**", (route) => route.fulfill({ status: 404, json: { error: "no unpaid offer for this challenge" } }));
+  await page.reload();
+  await page.getByRole("heading", { name: "No offer to buy yet" }).waitFor();
+  assert.equal(await page.getByRole("heading", { name: "A payment is in progress" }).count(), 0);
+});
+
+test("The Pay press rechecks the offer with fresh=1", async (t) => {
+  const { page } = await fixture(t);
+  const asked = [];
+  page.on("request", (r) => { if (/\/api\/offers\/chrono-1705-\d$|\/api\/offers\/chrono-1705-\d\?/.test(r.url())) asked.push(new URL(r.url()).search); });
+  await page.goto(app + "#/o/chrono-1705/chrono-1705-0");
+  await review(page);
+  assert.deepEqual(asked, [""], "the page load asks without fresh");
+  await setup(page).click();
+  await pay(page).click();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  assert.deepEqual(asked, ["", "?fresh=1"]);
 });

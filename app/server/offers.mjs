@@ -19,8 +19,15 @@ export class Catalog {
   // (never the demo key) and are served by id but never listed.
   // `retiredFile` (default retired.json beside `consumedFile`) holds offers withdrawn from sale
   // because a hub-closed channel still holds a payment to their payment hash (see retire()).
-  constructor({ challengesDir, offersDir, consumedFile, retiredFile = path.join(path.dirname(consumedFile), "retired.json"), hub, maintainerPubkey, visitors = null }) {
+  // `receiver`: the researcher (payee) node's RPC, whose pubkey is `researcherPubkey`, for
+  // cancelling a retired offer's invoice; without it nothing is cancelled.
+  constructor({ challengesDir, offersDir, consumedFile, retiredFile = path.join(path.dirname(consumedFile), "retired.json"), hub, maintainerPubkey, visitors = null, receiver = null, researcherPubkey = "", log = console.warn }) {
     this.maintainerPubkey = maintainerPubkey.toLowerCase();
+    this.receiver = receiver;
+    this.researcherPubkey = researcherPubkey.toLowerCase();
+    this.log = log;
+    this.cancels = new Map(); // offerId -> the invoice cancel started by retire()
+    this.cancelSettled = new Set(); // withdrawn offers whose cancel needs no retry
     this.visitors = visitors;
     this.challengesDir = challengesDir;
     this.offersDir = offersDir;
@@ -174,8 +181,9 @@ export class Catalog {
 
   // Withdraws an offer from sale for good: it is never served again, not counted open, and its
   // own GET refuses it. It is never marked paid, and a later settle with the matching preimage
-  // still works. Persisted at once; retiring an offer twice keeps the first reason. Returns
-  // whether this call retired it.
+  // still works. Persisted at once; retiring an offer twice keeps the first reason. Then, without
+  // waiting, cancels its invoice on the payee node (cancelInvoice()). Returns whether this call
+  // retired it.
   retire(offerId, reason) {
     if (!validId(offerId) || this.retired.has(offerId)) return false;
     this.retired.set(offerId, { reason, at: new Date().toISOString() });
@@ -183,7 +191,47 @@ export class Catalog {
     const tmp = `${this.retiredFile}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.retired)), { mode: 0o600 });
     fs.renameSync(tmp, this.retiredFile);
+    this.cancels.set(offerId, this.cancelInvoice(offerId).then((outcome) => {
+      if (outcome !== "failed") this.cancelSettled.add(offerId);
+      return outcome;
+    }));
     return true;
+  }
+
+  // Best effort: cancels a retired offer's invoice on the payee node, so the payee refuses any
+  // later payment to its hash and never releases the preimage that would let the hub claim the
+  // payment held on its closed channel. Only an unpaid offer whose invoice names this payee and
+  // that the payee reports "Open" (same hash) is cancelled; never a paid one. Errors are logged,
+  // never thrown. Returns "cancelled", "failed", or why it was skipped.
+  async cancelInvoice(offerId) {
+    if (!this.receiver) return "skipped: no payee node configured";
+    if (!this.retired.has(offerId) || this.consumed.has(offerId)) return "skipped: not a withdrawn unpaid offer";
+    try {
+      const invoice = this.invoiceText(offerId);
+      if (invoice == null) return "skipped: no invoice";
+      const { hash, payee } = await this.invoiceInfo(offerId, invoice);
+      if (payee !== this.researcherPubkey) return "skipped: the invoice names another payee";
+      const r = await this.receiver.call("get_invoice", [{ payment_hash: "0x" + hash }]);
+      const got = String(r?.invoice?.data?.payment_hash ?? "").replace(/^0x/i, "").toLowerCase();
+      if (got !== hash) return "skipped: the payee node does not hold this invoice";
+      if (r.status !== "Open") return `skipped: the payee reports it ${String(r.status).slice(0, 20)}`;
+      if (this.consumed.has(offerId)) return "skipped: paid meanwhile";
+      await this.receiver.call("cancel_invoice", [{ payment_hash: "0x" + hash }]);
+      return "cancelled";
+    } catch (e) {
+      this.log(`invoice cancel for withdrawn offer ${offerId} failed: ${String(e.message).slice(0, 200)}`);
+      return "failed";
+    }
+  }
+
+  // Cancels the invoice of every withdrawn unpaid offer whose cancel has not settled yet: at boot all
+  // of them, afterwards those whose last attempt failed. One at a time; never throws.
+  async cancelRetired() {
+    await Promise.all(this.cancels.values()); // the cancels retire() started settle first
+    for (const id of [...this.retired.keys()]) {
+      if (this.cancelSettled.has(id) || this.consumed.has(id)) continue;
+      if (await this.cancelInvoice(id) !== "failed") this.cancelSettled.add(id);
+    }
   }
 
   // An offer's invoice alone (not its receipt), or null; for the quarantine sweep.

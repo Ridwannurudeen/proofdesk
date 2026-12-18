@@ -82,18 +82,31 @@ it again. The hold is recomputed from one channel list reused for 5 s, is never
 stored, and lifts when the payment leaves the list. A hub that cannot be read
 holds nothing; a failed read is reused for 5 s, so a hanging hub delays at most
 one request every 5 s, by up to 2 s. The boot sweep delays serving by at most
-10 s. None of this stops someone who already holds an offer's invoice from
-paying it with their own node.
+10 s. Holding stops nobody who already holds an offer's invoice from paying it
+with their own node. Withdrawing also cancels the invoice on the researcher
+node (best effort, only while that node reports it open and unpaid; never for a
+held or paid offer), after which Fiber fails any payment to it. The page hides
+the invoice while this browser has an unsettled purchase of the offer, the
+dead-channel flag is set, or the server said withdrawn or held.
 
 Offers known to be tainted before this release, whose channels the hub may no
-longer list, are retired once at deploy, with the service stopped (it rewrites
-`retired.json` from memory), from the service environment:
+longer list, are retired once at deploy, as the service user and with the
+service stopped (it rewrites `retired.json` from memory; a root-owned file
+would stop the service writing it, so the script refuses to run as root):
 
-    node deploy/retire-offers.mjs chrono-1705-a938d18f4c41b311 <id of the offer whose invoice hash starts 0xb6f4d307b9>
+    runuser -u proofdesk -- node --env-file=/etc/proofdesk/server.conf deploy/retire-offers.mjs chrono-1705-a938d18f4c41b311 chrono-1705-b6f4d307b9341bc2
 
-It prints `retired`, `already retired`, `already paid, not retired` or `no such
-offer` for each id, and exits 1 for an id that is not an offer on disk. The
-second id is read from the offers store on the host before the run.
+It prints `retired` or `already retired` with the invoice cancel's outcome
+(`cancelled`, `failed`, or why it was skipped), `already paid, not retired`,
+or `no such offer` for each id, and exits 1 for an id that is not an offer on
+disk. Run again on offers already retired, it cancels their invoices. The
+server also tries those cancels after its boot sweep, for every withdrawn
+unpaid offer, and again after each 5-minute sweep until the payee node answers.
+
+In the interrupted row the gate also logs, as an observation that never fails
+a row, how soon after the tab closes the old offer's GET answers 410 (polled
+every 2 s for 60 s); the hold rests on the hub listing the payment as pending,
+which this records but does not yet prove.
 
 The app offers the start-over only after the reopened channel has been ready
 for 120 s while it still offers a TLC, the hub check gives the same quiet answer
@@ -160,8 +173,8 @@ replaced browser before or after the press. A failed step fails the row with
 its reason. The old attempt stays stuck in the first browser profile. Not yet
 proven: whether the stuck payment can still complete on chain later in real
 conditions (withdrawing the offer keeps its hash from being paid again through
-Proofdesk, which is what would let the hub claim it, but not by someone who
-already holds the invoice), that the hub lists the buyer's payment as pending
+Proofdesk, which is what would let the hub claim it, and cancels the invoice on
+the payee node, which has not yet been run against a live node), that the hub lists the buyer's payment as pending
 on the ready channel in the minute before the close (the hold relies on it),
 and a purchase from a new browser identity after a closed channel, which has
 not yet passed a live run. A stuck payment
@@ -177,6 +190,17 @@ old profile's page reloaded onto the other offer (lines from the reload to the
 end of that check; that page never presses Pay), and the new browser context
 (lines before its own Pay). The new context's lines are never matched against
 the reopened page's not-found rule.
+
+A browser whose channel the hub closed has nothing to make ready, so once the
+dead-channel flag is set and no purchase is still in flight, its node runs no
+readiness checks: no route dry runs on boot, on a reload or in a second tab. The
+gate checks this on the old profile's page reloaded onto the other offer: from
+the reload until 15 s after its disabled Pay button was read, that page must log
+no Fiber route-build line at all (the shapes the readiness rule matches); any such
+line fails the row with the count. The live run of 18 December (run
+50319805350) failed only on 565 such lines, 113 groups of a readiness dry run
+for 100000000 shannons. They came from a readiness loop that never succeeds on
+the dead channel, most likely on that reloaded page, and the app now never starts it.
 
 Reserve two ready channels and two open offers on the challenge the catalogue
 features (the first stock challenge with an open offer) for the interrupted

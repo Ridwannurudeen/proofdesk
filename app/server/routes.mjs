@@ -269,6 +269,8 @@ export class HubChannelList {
     }).catch((e) => {
       if (!this.failing) this.log(`hub channel list unavailable, nothing held: ${e.message}`);
       this.failing = true;
+      // A failed fresh read keeps a list still within its reuse window.
+      if (this.last?.result && this.now() - this.last.at < this.ttlMs) return this.last.result;
       this.last = { at: this.now(), result: null };
       return null;
     }).finally(() => { this.inflight = null; });

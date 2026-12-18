@@ -439,14 +439,14 @@ test("retire-offers withdraws the offers named, once, and never a paid or unknow
     PROOFDESK_OFFERS_DIR: offersDir,
   };
   const first = await run("retire-offers", ["chrono-1705-a1", "chrono-1705-paid"], env);
-  assert.match(first.stdout, /^chrono-1705-a1: retired$/m);
+  assert.match(first.stdout, /^chrono-1705-a1: retired; invoice cancel: skipped: no payee node configured$/m);
   assert.match(first.stdout, /^chrono-1705-paid: already paid, not retired$/m);
   const retired = JSON.parse(fs.readFileSync(path.join(poolDir, "retired.json"), "utf8"));
   assert.deepEqual(Object.keys(retired), ["chrono-1705-a1"]);
   assert.equal(retired["chrono-1705-a1"].reason, "operator_seed");
   const again = await run("retire-offers", ["chrono-1705-a1", "chrono-1705-a2"], env);
-  assert.match(again.stdout, /^chrono-1705-a1: already retired, nothing done$/m);
-  assert.match(again.stdout, /^chrono-1705-a2: retired$/m);
+  assert.match(again.stdout, /^chrono-1705-a1: already retired; invoice cancel: skipped: no payee node configured$/m);
+  assert.match(again.stdout, /^chrono-1705-a2: retired; invoice cancel: skipped: no payee node configured$/m);
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(poolDir, "retired.json"), "utf8"))).sort(), ["chrono-1705-a1", "chrono-1705-a2"]);
   assert.equal(JSON.parse(fs.readFileSync(path.join(poolDir, "retired.json"), "utf8"))["chrono-1705-a1"].at, retired["chrono-1705-a1"].at, "the first retirement is kept");
   await assert.rejects(run("retire-offers", ["chrono-1705-missing", "../pool"], env), (e) => {
@@ -495,4 +495,101 @@ test("the server starts serving within the boot budget when the boot sweep hangs
   assert.ok(listening, "the server never started serving");
   assert.ok(hanging.length >= 1, "the boot sweep never asked the hub to parse the offer");
   assert.ok(waited < 15000, `serving was delayed ${waited} ms by a hanging boot sweep`);
+});
+
+test("retire-offers cancels each withdrawn offer's open invoice on the payee node, and refuses to run as root", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "proofdesk-retire-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const offersDir = path.join(dir, "offers");
+  const poolDir = path.join(dir, "pool");
+  const hashes = { "chrono-1705-b1": "0x" + "e5".repeat(32), "chrono-1705-b2": "0x" + "e6".repeat(32) };
+  for (const id of Object.keys(hashes)) {
+    fs.mkdirSync(path.join(offersDir, id), { recursive: true });
+    fs.writeFileSync(path.join(offersDir, id, "invoice.txt"), `fibt1${id}`);
+  }
+  fs.mkdirSync(poolDir);
+  fs.writeFileSync(path.join(poolDir, "retired.json"), JSON.stringify({ "chrono-1705-b2": { reason: "hub_closed_channel", at: "2026-12-17T00:00:00.000Z" } }));
+  fs.writeFileSync(path.join(dir, "m.key"), crypto.randomBytes(32).toString("hex"));
+  const payee = "03" + "96".repeat(32);
+  const rpc = (answer) => http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { method, params } = JSON.parse(body);
+    res.end(JSON.stringify(answer(method, params[0])));
+  });
+  const hub = await listen(t, rpc((method, p) => method === "parse_invoice"
+    ? { result: { invoice: { data: { payment_hash: hashes[p.invoice.slice(5)], attrs: [{ payee_public_key: payee }] } } } }
+    : { error: { message: "unsupported by fixture" } }));
+  const cancelled = [];
+  const researcher = await listen(t, rpc((method, p) => {
+    if (method === "get_invoice") return { result: { status: "Open", invoice: { data: { payment_hash: p.payment_hash } } } };
+    if (method === "cancel_invoice") {
+      cancelled.push(p.payment_hash);
+      return { result: { status: "Cancelled" } };
+    }
+    return { error: { message: "unsupported by fixture" } };
+  }));
+  const env = {
+    ...process.env,
+    PROOFDESK_HUB_WS: "/ip4/127.0.0.1/tcp/8238/ws/p2p/Qm",
+    PROOFDESK_HUB_RPC: hub,
+    PROOFDESK_RESEARCHER_RPC: researcher,
+    PROOFDESK_RESEARCHER_PUBKEY: payee,
+    PROOFDESK_MAINTAINER_KEY_FILE: path.join(dir, "m.key"),
+    PROOFDESK_POOL_DIR: poolDir,
+    PROOFDESK_OFFERS_DIR: offersDir,
+  };
+  const out = await run("retire-offers", ["chrono-1705-b1", "chrono-1705-b2"], env);
+  assert.match(out.stdout, /^chrono-1705-b1: retired; invoice cancel: cancelled$/m);
+  assert.match(out.stdout, /^chrono-1705-b2: already retired; invoice cancel: cancelled$/m, "an offer retired earlier gets its invoice cancelled too");
+  assert.deepEqual(cancelled.sort(), Object.values(hashes).sort());
+
+  const asRoot = "data:text/javascript," + encodeURIComponent('Object.defineProperty(process, "platform", { value: "linux" }); process.getuid = () => 0;');
+  const before = fs.readFileSync(path.join(poolDir, "retired.json"), "utf8");
+  await assert.rejects(exec(process.execPath, ["--import", asRoot, "deploy/retire-offers.mjs", "chrono-1705-b1"], { cwd: repo, env, timeout: 25000 }), (e) => {
+    assert.match(e.stderr, /refusing to run as root: run it as the service user/);
+    assert.equal(e.stdout, "");
+    return true;
+  });
+  assert.equal(fs.readFileSync(path.join(poolDir, "retired.json"), "utf8"), before, "nothing written as root");
+});
+
+test("the server serves nothing before its boot sweep has finished, when the sweep finishes within the budget", async (t) => {
+  const { env, dirs, maintainer } = await setup(t);
+  const offer = path.join(dirs.offers, "chrono-1705-slow");
+  fs.mkdirSync(offer);
+  fs.writeFileSync(path.join(offer, "invoice.txt"), "fibt1slow");
+  fs.writeFileSync(path.join(offer, "meta.json"), JSON.stringify({ challenge_id: "chrono-1705", payee: "02" + "11".repeat(32) }));
+  fs.writeFileSync(path.join(offer, "receipt.bin"), "r");
+  const hash = "0x" + "e5".repeat(32);
+  const slowHub = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { method } = JSON.parse(body);
+    if (method === "parse_invoice") await new Promise((r) => setTimeout(r, 1500));
+    res.end(JSON.stringify(method === "node_info" ? { result: { pubkey: maintainer.pubkey } }
+      : method === "list_channels" ? { result: { channels: [{ state: { state_name: "Closed" }, pending_tlcs: [{ payment_hash: hash, status: { Inbound: "AnnounceWaitAck" } }] }] } }
+      : method === "parse_invoice" ? { result: { invoice: { data: { payment_hash: hash, attrs: [] } } } }
+      : { error: { message: "unsupported by fixture" } }));
+  });
+  t.after(() => slowHub.closeAllConnections());
+  const hub = await listen(t, slowHub);
+  const child = spawn(process.execPath, ["app/server/index.mjs"], { cwd: repo, env: { ...process.env, ...env, PROOFDESK_HUB_RPC: hub, PROOFDESK_PORT: "0" } });
+  t.after(() => child.kill());
+  let out = "";
+  const base = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), 16000);
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+      const m = /proofdesk app on (http:\/\/\S+)/.exec(out);
+      if (m) {
+        clearTimeout(timer);
+        resolve(m[1]);
+      }
+    });
+  });
+  assert.ok(base, "the server never started serving");
+  const res = await fetch(`${base}/api/offers/chrono-1705-slow`);
+  assert.equal(res.status, 410);
+  assert.match((await res.json()).error, /has been withdrawn/, "the offer was served before the boot sweep withdrew it");
 });

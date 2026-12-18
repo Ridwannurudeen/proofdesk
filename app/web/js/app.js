@@ -60,7 +60,7 @@ const state = {
 async function getJson(url, opts) {
   const res = await fetch(url, opts);
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(body.error ?? `${url}: HTTP ${res.status}`), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(body.error ?? `${url}: HTTP ${res.status}`), { status: res.status, held: body.held === true });
   return body;
 }
 
@@ -288,7 +288,7 @@ function summarizeOfferChecks(rows) {
 // was checked and paid against (purchases snapshot). Those are used again for that offer, so a
 // paid report still opens after the challenge expires and the server removes it, and nothing
 // the server sends later can change what was paid for.
-async function loadOffer(challengeId, { offerId = null, variant = "genuine" } = {}) {
+async function loadOffer(challengeId, { offerId = null, variant = "genuine", fresh = false } = {}) {
   const purchase = offerId ? purchases.get(store, offerId) : null;
   const snap = purchase?.snapshot;
   let challengeBytes;
@@ -305,7 +305,7 @@ async function loadOffer(challengeId, { offerId = null, variant = "genuine" } = 
     if (!res.ok) throw new Error(res.status === 404 ? "this challenge does not exist, or has expired" : "unknown challenge");
     challengeBytes = new Uint8Array(await res.arrayBuffer());
     challengeSig = sigRes.ok ? (await sigRes.text()).trim() : null;
-    if (offerId) offer = await getJson(`/api/offers/${encodeURIComponent(offerId)}`);
+    if (offerId) offer = await getJson(`/api/offers/${encodeURIComponent(offerId)}${fresh ? "?fresh=1" : ""}`);
     else {
       const exclude = purchases.closedOfferIds(store).join(",");
       const n = await getJson(`/api/offers/next?challenge=${encodeURIComponent(challengeId)}&exclude=${encodeURIComponent(exclude)}`);
@@ -466,7 +466,9 @@ function openEvidence(ctx, extra = []) {
       ["payee", ctx.fields?.payee],
       ["currency", ctx.fields?.currency],
     ]),
-    el("pre", { class: "mono wrap" }, ctx.invoice),
+    ownNodeHidden(ctx)
+      ? el("p", { class: "small muted" }, "The invoice text is not shown: this browser has a payment for this offer that has not settled, or the offer is off sale, and paying it again from another node could pay twice.")
+      : el("pre", { class: "mono wrap" }, ctx.invoice),
     extra.length ? [el("h3", {}, "Hash match"), kv(extra)] : null,
   );
   const drawer = document.getElementById("evidence");
@@ -724,7 +726,7 @@ async function purchaseScreen(token, challengeId, opts) {
     if (token !== state.view) return;
     return show(
       el("p", { class: "crumbs" }, el("a", { href: "#/" }, "Challenges")),
-      el("h1", {}, "No offer to buy yet"),
+      el("h1", {}, e.held ? "A payment is in progress" : "No offer to buy yet"),
       el("p", { class: "notice" }, e.message),
       retryButton(),
       el("p", { class: "buttons" }, el("a", { class: "button primary", href: `#/desk/${encodeURIComponent(challengeId)}` }, "Prove one at the researcher's desk"), " ", el("a", { class: "button", href: "#/" }, "Back to challenges")),
@@ -746,7 +748,9 @@ async function purchaseScreen(token, challengeId, opts) {
   const actions = el("div");
   const progress = el("p", { id: "payment-progress", class: "payment-progress muted small", role: "status", "aria-live": "polite", "aria-atomic": "true" });
   const payBox = el("div", { class: "pay" }, actions, progress);
+  let ownNode = null;
   const paintPay = () => {
+    if (ownNode) ownNode.hidden = ownNodeHidden(ctx);
     const current = purchases.get(store, ctx.offer.offer_id);
     const { controls, words, fallback } = payControls(ctx, current, token);
     if (controls !== actions.firstChild) fill(actions, controls);
@@ -758,6 +762,10 @@ async function purchaseScreen(token, challengeId, opts) {
   paintPay();
   ctx.repaint = paintPay;
   state.repaintPay = () => token === state.view && paintPay();
+  if (genuine && ctx.passed) {
+    ownNode = ownNodeBox(ctx, token);
+    ownNode.hidden = ownNodeHidden(ctx);
+  }
 
   const tamper = genuine
     ? el(
@@ -809,7 +817,7 @@ async function purchaseScreen(token, challengeId, opts) {
     tamper,
     el("div", { class: "split" }, sealedDoc(ctx), el("section", { class: "checkpanel", "aria-label": "Checks" }, el("h2", {}, "Checks, all in your browser"), checklist(ctx.rows))),
     el("p", {}, el("button", { type: "button", class: "link", onclick: () => openEvidence(ctx) }, "Open the evidence")),
-    genuine && ctx.passed ? ownNodeBox(ctx, token) : null,
+    ownNode,
   );
 }
 
@@ -985,6 +993,16 @@ function progressView(ctx, rec) {
   if (rec.state === "paid") out.push(fiberReceipt(ctx, rec, false));
   if (rec.state === "failed" || rec.state === "lost" || rec.state === "abandoned") out.push(el("a", { class: "button", href: `#/c/${encodeURIComponent(ctx.challengeId)}` }, "Get a fresh offer"));
   return out;
+}
+
+// The invoice is offered for another node only to a visitor who can pay it once: no purchase of
+// this offer in this browser short of settled, no dead-channel flag, and the server has not said
+// the offer is withdrawn or held (here or in a 410 at the Pay press).
+function ownNodeHidden(ctx) {
+  const id = ctx.offer.offer_id;
+  const rec = purchases.get(store, id);
+  return ctx.offSale === true || (rec != null && rec.state !== "settled") || channelClosed() ||
+    state.hubStatus.get(id)?.withdrawn === true || state.payeeStatus.get(id)?.offSale === true;
 }
 
 function ownNodeBox(ctx, token) {
@@ -1433,7 +1451,7 @@ async function recordSuccess(rec, payment, ctx, token, target = timings) {
 async function recheck(ctx) {
   if (ctx.variant !== "genuine" || !ctx.passed) return { ok: false, why: "this offer did not pass its checks" };
   try {
-    const now = await loadOffer(ctx.challengeId, { offerId: ctx.offer.offer_id });
+    const now = await loadOffer(ctx.challengeId, { offerId: ctx.offer.offer_id, fresh: true });
     if (now.invoice !== ctx.invoice || now.receiptSha256 !== ctx.receiptSha256) return { ok: false, why: "the offer changed since you checked it" };
     if (!now.passed) {
       const failures = now.rows.filter(r => !r.ok).map(r => r.label).join("; ");
@@ -1443,6 +1461,8 @@ async function recheck(ctx) {
     if (why) return { ok: false, why };
     return { ok: true };
   } catch (e) {
+    // The server took the offer off sale (withdrawn, or a payment to it in flight).
+    if (e.status === 410) ctx.offSale = true;
     return { ok: false, why: e.message };
   }
 }
@@ -2124,7 +2144,12 @@ function startBrowserNode() {
         nodeOk(node);
         if (!state.scratch) {
           await resumePurchases();
-          prepareChannel(timings).catch(() => {}); // The node watcher retries failed readiness checks.
+          // Once the hub has closed this browser's channel there is nothing to make ready: Pay
+          // stays disabled for offers without a purchase here, and a settled report opens without
+          // a channel. Only a purchase still in flight on it needs the readiness checks.
+          if (!channelClosed() || purchases.open(store).length) {
+            prepareChannel(timings).catch(() => {}); // The node watcher retries failed readiness checks.
+          }
         }
       } catch (e) {
         state.nodeError = e.message;
