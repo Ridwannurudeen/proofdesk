@@ -633,6 +633,10 @@ export async function createApp(cfg, { admin = null } = {}) {
       const dir = path.join(cfg.nodeModules, "@nervosnetwork", "fiber-js", "dist");
       return sendCompressed(req, res, path.join(dir, "index.js"), TYPES[".js"], () => serveFile(res, dir, "index.js"));
     }
+    if (get && p === "/vendor/ccc.js") {
+      const dir = path.join(cfg.appDir, "vendor");
+      return sendCompressed(req, res, path.join(dir, "ccc.js"), TYPES[".js"], () => serveFile(res, dir, "ccc.js"));
+    }
     if (get && p.startsWith("/vendor/yaml/")) {
       return serveFile(res, path.join(cfg.nodeModules, "yaml", "browser"), p.slice("/vendor/yaml/".length));
     }

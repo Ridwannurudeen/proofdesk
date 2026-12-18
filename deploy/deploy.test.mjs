@@ -220,6 +220,32 @@ test("the browser node fits the throttled offer budget and keeps its exact modul
   }
 });
 
+test("the wallet library route serves the browser bundle in br, gzip and identity within budget", async (t) => {
+  const { cfg } = await setup(t);
+  const { server } = await createApp(cfg);
+  const base = await listen(t, server);
+  const route = "/vendor/ccc.js";
+  const source = fs.readFileSync(path.join(cfg.appDir, "vendor", "ccc.js"));
+  const cases = [
+    ["gzip, deflate, br, zstd", "br", 269230],
+    ["gzip, deflate", "gzip", null],
+    ["identity", null, null],
+  ];
+  for (const [accept, encoding, budget] of cases) {
+    const response = await fetch(base + route, { headers: { "Accept-Encoding": accept } });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "text/javascript; charset=utf-8");
+    assert.equal(response.headers.get("content-encoding"), encoding, `${route} with ${accept}`);
+    assert.equal(response.headers.get("vary"), "Accept-Encoding");
+    assert.equal(response.headers.get("cache-control"), "public, max-age=300");
+    const length = Number(response.headers.get("content-length"));
+    const body = Buffer.from(await response.arrayBuffer());
+    if (encoding !== null) assert.ok(length > 0, `${route} with ${accept}`);
+    if (budget !== null) assert.ok(length <= budget, `${route} sends ${length} brotli bytes`);
+    assert.deepEqual(body, source, `${route} with ${accept} keeps the exact bundle bytes`);
+  }
+});
+
 test("smoke checks the real app and WASM with GET only, and rejects a damaged signature", async (t) => {
   const { cfg, dirs } = await setup(t);
   const { server } = await createApp(cfg);
