@@ -896,9 +896,9 @@ function payControls(ctx, rec, token) {
       onclick: event => setupForOffer(ctx, token, event) }, "Set up payment channel");
     ctx.payButton = el("button", { type: "button", class: "primary", "aria-describedby": "payment-progress",
       onclick: event => pay(ctx, token, event) }, `Pay ${ckb(price)} & open`);
-    ctx.paymentButtons = el("div", { class: "buttons payment-buttons" }, ctx.setupButton, ctx.payButton);
-    ctx.walletButton = el("button", { type: "button", class: "link", onclick: event => openWalletPanel(ctx, token, event) }, "Fund with my own wallet");
-    ctx.walletRow = el("div", { class: "small" }, el("p", {}, ctx.walletButton, " (a CKB testnet wallet instead of a sponsored channel)"));
+    ctx.walletButton = el("button", { type: "button", onclick: event => openWalletPanel(ctx, token, event) }, "Fund with my own wallet");
+    ctx.paymentButtons = el("div", { class: "buttons payment-buttons" }, ctx.setupButton, ctx.walletButton, ctx.payButton);
+    ctx.walletRow = el("div", { class: "small" }, el("p", {}, "Fund with my own wallet uses a CKB testnet wallet instead of a sponsored channel."));
   }
   // A closed channel disables paying and setup only on an offer with no purchase record in this
   // browser; a purchase in flight or settled keeps its own controls and report.
@@ -911,6 +911,7 @@ function payControls(ctx, rec, token) {
   if (showActions) {
     ctx.setupButton.hidden = !ctx.passed || Boolean(rec) || ctx.paying || !state.scratch || hasPurchase || Boolean(routeProblem);
     ctx.setupButton.disabled = ctx.setupButton.hidden || !maySetUp(ctx, token);
+    ctx.walletButton.hidden = ctx.setupButton.hidden;
     ctx.walletButton.disabled = ctx.setupButton.disabled || !mayFundFromWallet(ctx, token);
     ctx.payButton.disabled = Boolean(reason) || !liveOffer(ctx, token);
   }
