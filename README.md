@@ -17,7 +17,7 @@ Where Fiber is used: the work desk runs a Fiber node in the browser tab. The pay
 
 What is mocked: testnet only. The operator preloads the buyer's channel with test CKB. The stock reports share a demo maintainer key and use proofs made in advance. The demo server and prover see inputs sent through the desk.
 
-The code is provided privately on request.
+The code is in this repository, under the MIT licence.
 
 ## Site entry points
 
