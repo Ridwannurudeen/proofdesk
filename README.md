@@ -68,15 +68,15 @@ node --test deploy/rehearsal.test.mjs deploy/notices.test.mjs
 
 ### Hosted check, 18 December 2026
 
-The hosted gate ran on commit `7cc8a8a` against the testnet site: 20 of 20 read sessions and 3 of 3 purchases passed, with no console errors, failed requests, overflow or undersized tap targets.
+The final hosted gate ran on commit `518a058` (run 50385316397) against the testnet site: 20 of 20 read sessions and 3 of 3 purchases passed, with no console errors, failed requests, overflow or undersized tap targets.
 
 | Purchase | First screen | Offer checks |
 | --- | --- | --- |
-| Desktop | 1,574 ms | 3,016 ms |
-| Phone (emulated) | 1,626 ms | 5,561 ms |
-| Throttled phone (emulated) | 2,708 ms | 37,632 ms |
+| Desktop | 1,909 ms | 2,826 ms |
+| Phone (emulated) | 1,952 ms | 5,706 ms |
+| Throttled phone (emulated) | 2,996 ms | 30,873 ms |
 
-The interrupted payment test (close the tab mid-payment, reopen, recover) failed on hosted runs on 16 December (twice), on 17 December (payment still in flight) and on 18 December at 14:51 UTC, when the page kept testing a channel the hub had closed and logged 565 route errors. After the fix it passed on the hosted site once (run 50359870773, 18 December): the hub closed the stuck channel, the payment was set aside, the old offer was withdrawn and its invoice stayed unpaid, and a fresh browser bought a different offer, with 0 console errors. It has passed once, not repeatedly.
+The interrupted payment test (close the tab mid-payment, reopen, recover) failed on hosted runs on 16 December (twice), on 17 December (payment still in flight) and on 18 December at 14:51 UTC, when the page kept testing a channel the hub had closed and logged 565 route errors. After the fix it passed on the hosted site twice on 18 December (run 50359870773 on `7cc8a8a`, and run 50386741546 on the final commit `518a058`): the hub closed the stuck channel, the payment was set aside, the old offer was withdrawn and its invoice stayed unpaid, and a fresh browser bought a different offer, with 0 console errors. It has passed twice, not repeatedly. The extra check for a channel the hub closes before the reopened page is ready has unit-test coverage but has not been seen to trigger on the hosted site.
 
 ### Historical local verification baseline
 

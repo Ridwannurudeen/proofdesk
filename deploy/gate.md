@@ -177,7 +177,7 @@ Proofdesk, which is what would let the hub claim it, and cancels the invoice on
 the payee node, which has not yet been run against a live node), that the hub lists the buyer's payment as pending
 on the ready channel in the minute before the close (the hold relies on it),
 and a purchase from a new browser identity after a closed channel, which has
-passed one live run (18 December 2026, run 50359870773 on commit 7cc8a8a). If
+passed one live run (18 December 2026, run 50359870773 on commit 7cc8a8a; the final interrupted-payment run 50386741546 on 518a058 also passed). If
 the hub closes the channel before the reopened page reaches channel ready while
 its node still lists that channel ready, the page stops its readiness dry runs
 once the hub answers `closed`, disables Pay, and leaves the usual hub-confirmed
