@@ -12,9 +12,12 @@
 //   failed   the node reported Failed (no money moved); the offer is closed for this browser
 //   lost     an intent with no payment known to the node (the tab closed between storing the
 //            intent and sending); the offer is closed for this browser
-//   abandoned a sent payment stuck in this browser's node that the hub saw nothing of and the
-//            payee confirmed unpaid; set aside on a press and never resent, resumed or
-//            followed again; the offer is closed for this browser
+//   abandoned a sent payment stuck in this browser's node that the hub saw nothing of
+//            (or a closed channel) and the payee confirmed unpaid; set aside on a press
+//            and never resent, resumed or followed again; the offer is closed for this
+//            browser. reason is absent for an idle hub, "channel_closed" for a closed channel
+//            holding this payment (the server withdrew the offer) and "channel_closed_empty"
+//            for a closed channel holding none of it.
 const PREFIX = "proofdesk.purchase.";
 
 function readRecord(value) {
@@ -87,10 +90,10 @@ export function update(storage, offerId, patch) {
 
 // The one way into "abandoned": only from "sent", stamped before anything else happens. Returns
 // the stored record, or null when the record is no longer "sent".
-export function abandon(storage, offerId) {
+export function abandon(storage, offerId, reason = null) {
   const rec = get(storage, offerId);
   if (rec?.state !== "sent") return null;
-  const next = { ...rec, state: "abandoned", abandoned_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+  const next = { ...rec, state: "abandoned", abandoned_at: new Date().toISOString(), updated_at: new Date().toISOString(), ...(reason ? { reason } : {}) };
   storage.setItem(PREFIX + offerId, JSON.stringify(next));
   return get(storage, offerId)?.state === "abandoned" ? next : null;
 }

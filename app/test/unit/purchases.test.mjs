@@ -89,4 +89,16 @@ test("abandon() only moves a sent record, which then never changes, resumes or b
     purchases.update(t, "o1", { state: st });
     assert.equal(purchases.abandon(t, "o1"), null, st);
   }
+  const t = new MemoryStorage();
+  purchases.begin(t, offer);
+  purchases.update(t, "o1", { state: "sent" });
+  const closed = purchases.abandon(t, "o1", "channel_closed");
+  assert.equal(closed.state, "abandoned");
+  assert.equal(closed.reason, "channel_closed");
+  assert.equal(purchases.get(t, "o1").reason, "channel_closed");
+  assert.deepEqual(purchases.open(t), []);
+  const idle = new MemoryStorage();
+  purchases.begin(idle, offer);
+  purchases.update(idle, "o1", { state: "sent" });
+  assert.equal("reason" in purchases.abandon(idle, "o1", null), false, "an idle abandon keeps no reason");
 });

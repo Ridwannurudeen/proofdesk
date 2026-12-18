@@ -1,14 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { gateTargets, inFlight, judgeRecovery, recoveryLeft, runSpendStage, setAsideNotFoundLogs, setAsideReadinessLogs, summary } from "../e2e/gate-journey.mjs";
+import { closedChannelRow, gateTargets, inFlight, judgeRecovery, recoveryLeft, runSpendStage, setAsideNotFoundLogs, setAsideReadinessLogs, summarisePress, summary } from "../e2e/gate-journey.mjs";
 
 const online = { researcherOnline: true };
 const released = "stuck payment released after hub confirmation";
+const closedVerdict = "stuck payment set aside after the hub closed the channel";
 
 function gate(env) {
-  const before = { poolAvailable: 3, offersOpen: 3 };
+  const before = { poolAvailable: 3, offersOpen: 3, offers: [{ id: "chrono-1705", open: 2, paid: 0 }, { id: "molecule-117", open: 1, paid: 0 }] };
   return {
-    ...gateTargets(env), before, afterRead: { ...before },
+    ...gateTargets(env), before, afterRead: { ...before, offers: before.offers.map((row) => ({ ...row })) },
     read: Array.from({ length: 20 }, () => ({ errors: [] })),
     purchases: [], interruption: null,
   };
@@ -156,6 +157,24 @@ test("an interrupted run needs spend approval and still checks stock", async () 
   let ran = false;
   await assert.rejects(runSpendStage(oneOffer, online, async () => { ran = true; }), /insufficient stock/);
   assert.equal(ran, false, "the run callback was called with only one open stock offer");
+  const oneChannel = gate({ GATE_SPEND: "1", GATE_INTERRUPT: "1" });
+  oneChannel.afterRead.poolAvailable = 1;
+  await assert.rejects(runSpendStage(oneChannel, online, async () => { ran = true; }),
+    /two ready channels and two open offers on the challenge it interrupts/);
+  assert.equal(ran, false, "the run callback was called with only one ready channel");
+  // The featured challenge (the first stock challenge with an open offer) needs two open offers:
+  // the first is withdrawn when the hub closes the channel.
+  const oneOnFeatured = gate({ GATE_SPEND: "1", GATE_INTERRUPT: "1" });
+  oneOnFeatured.afterRead.offers = [{ id: "chrono-1705", open: 1, paid: 0 }, { id: "molecule-117", open: 2, paid: 0 }];
+  await assert.rejects(runSpendStage(oneOnFeatured, online, async () => { ran = true; }),
+    /two open offers on the challenge it interrupts/);
+  assert.equal(ran, false, "the run callback was called with one open offer on the featured challenge");
+  const secondFeatured = gate({ GATE_SPEND: "1", GATE_INTERRUPT: "1" });
+  secondFeatured.afterRead.offers = [{ id: "chrono-1705", open: 0, paid: 4 }, { id: "molecule-117", open: 2, paid: 0 }];
+  await runSpendStage(secondFeatured, online, async (result) => {
+    result.verdict = closedVerdict;
+  });
+  assert.equal(summary(secondFeatured).interruptionsPassed, 1, "molecule-117 is featured when chrono-1705 has none open");
   const twoOffers = gate({ GATE_SPEND: "1", GATE_INTERRUPT: "1" });
   twoOffers.afterRead.offersOpen = 2;
   await runSpendStage(twoOffers, online, async (result) => {
@@ -163,6 +182,12 @@ test("an interrupted run needs spend approval and still checks stock", async () 
   });
   assert.equal(twoOffers.interruption.verdict, released);
   assert.equal(summary(twoOffers).interruptionsPassed, 1);
+  const twoChannels = gate({ GATE_SPEND: "1", GATE_INTERRUPT: "1" });
+  twoChannels.afterRead.poolAvailable = 2;
+  await runSpendStage(twoChannels, online, async (result) => {
+    result.verdict = closedVerdict;
+  });
+  assert.equal(summary(twoChannels).interruptionsPassed, 1);
 });
 
 // Console lines of one failed readiness dry run, as the live gate recorded them.
@@ -236,8 +261,10 @@ test("not-found set-aside rejects non-interrupted rows, pre-reopen lines, other 
 });
 
 // A stuck payment set aside on the start-over press, as interrupted() collects it.
+// Hub answers the page logged before the control appeared: an unknown, then two of one kind.
+const hubAnswers = (kind) => [{ at: 150000, status: "unknown" }, { at: 160000, status: kind }, { at: 165000, status: kind }];
 const stuckExit = (extra = {}) => seen({
-  exitShown: { at: 170000, readyAt: 46473, verdict: { verdict: "ready", hub: "idle", payee: "unpaid" } },
+  exitShown: { at: 170000, readyAt: 46473, verdict: { verdict: "ready", hub: "idle", payee: "unpaid" }, hubAnswers: hubAnswers("idle") },
   exitPressed: true, presses: [{ press: 1, outcome: "ready" }],
   state: "abandoned", pressAnswers: { hub: "idle", payee: "unpaid" }, serverUnpaid: true, freshOffer: true,
   handoffsAfterExit: 0, last: sample("Inflight", "0x5fd8220"),
@@ -384,4 +411,329 @@ test("reopened readiness set-aside keeps post-Pay failures, other shapes, lines 
     assert.deepEqual(row.consoleErrors, routeLogs, label);
     assert.equal(row.reopenReadinessLogs, undefined, label);
   }
+});
+
+// A stuck payment set aside on the closed-channel press, as interrupted() collects it: the old
+// offer withdrawn, then a different offer of the same challenge bought in a new context.
+const OLD_HASH = "e5".repeat(32);
+const NEW_HASH = "e6".repeat(32);
+const closedWords = "The Proofdesk hub closed your payment channel after the connection dropped. The payee has not received your payment. This offer has been withdrawn so nobody can pay it again by mistake. To buy a report, open the challenge link below in another browser profile, or close every private window and then open it in a new private window. That gets a new payment channel and a fresh offer. Any test CKB left on the closed channel is settled on chain by the network.";
+const otherWords = "This browser's payment channel was closed by the Proofdesk hub, so this browser cannot pay for offers. To buy a report, open this page in another browser profile, or close every private window and then open it in a new private window. That gets a new payment channel and a fresh offer.";
+const closedExit = (extra = {}) => seen({
+  exitShown: { at: 170000, readyAt: 46473, verdict: { verdict: "ready", hub: "closed", payee: "unpaid" }, hubAnswers: hubAnswers("closed") },
+  exitPressed: true, presses: [{ press: 1, outcome: "ready" }],
+  state: "abandoned", reason: "channel_closed", pressAnswers: { hub: "closed", payee: "unpaid" }, serverUnpaid: true,
+  freshOffer: false, handoffsAfterExit: 0, offerId: "offer-1", oldHash: OLD_HASH, challenge: "chrono-1705",
+  deadFlag: "1", deadVisible: true, payOffered: false, deadMessage: closedWords, copyLink: "/app#/c/chrono-1705", offerLinked: false,
+  otherOffer: { payDisabled: true, message: otherWords },
+  stockBefore: { id: "chrono-1705", open: 3, paid: 1 },
+  withdrawn: { offerStatus: 410, stock: { id: "chrono-1705", open: 2, paid: 1 } },
+  after: { state: "abandoned", reason: "channel_closed", paymentHash: OLD_HASH, resends: 0, deadFlag: "1", sends: 0, resent: 0 },
+  second: { bought: true, error: null, offerId: "offer-2", challengeId: "chrono-1705", records: 1, sends: 1, state: "settled", reportOpened: true,
+    sameOffer: false, paymentHash: NEW_HASH, claims: 1, oldInvoicePoll: oldInvoicePoll(),
+    oldInvoiceAfter: "unpaid", oldOfferStatusAfter: 410, stockAfter: { id: "chrono-1705", open: 1, paid: 2 } },
+  last: sample("Inflight", "0x5fd8220"), ...extra });
+
+test("a stuck payment set aside after the hub closed the channel passes when the closed-channel browser and fresh-browser purchase hold", async () => {
+  assert.equal(judgeRecovery(closedExit()), closedVerdict);
+  assert.equal(judgeRecovery(closedExit({ presses: [{ press: 1, outcome: "unknown" }, { press: 2, outcome: "ready" }] })), closedVerdict);
+  const report = gate({ GATE_SPEND: "1", GATE_INTERRUPT: "1" });
+  await runSpendStage(report, online, async (result) => {
+    result.verdict = closedVerdict;
+  });
+  assert.deepEqual(report.interruption.errors, []);
+  assert.equal(summary(report).interruptionsPassed, 1);
+  assert.equal(summary(report).purchasesPassed, 0);
+});
+
+test("the closed-channel verdict rejects mixed hub kinds, a missing dead flag, and a press without fresh closed answers", () => {
+  for (const [label, extra, error] of [
+    ["shown closed, pressed idle", { pressAnswers: { hub: "idle", payee: "unpaid" } }, /closed-channel press did not log two fresh closed hub answers/],
+    ["shown idle, pressed closed", { exitShown: { at: 170000, readyAt: 46473, verdict: { verdict: "ready", hub: "idle", payee: "unpaid" }, hubAnswers: hubAnswers("idle") } }, /not shown on a closed hub answer/],
+    ["shown closed, press answers missing", { pressAnswers: null }, /fresh closed hub answers/],
+    ["shown closed, press hub unknown", { pressAnswers: { hub: "unknown", payee: "unpaid" } }, /fresh closed hub answers/],
+    ["shown closed, press payee paid", { pressAnswers: { hub: "closed", payee: "paid" } }, /fresh closed hub answers/],
+    ["dead flag not set", { deadFlag: null }, /dead-channel flag/],
+    ["dead message not visible", { deadVisible: false }, /dead-channel message was not visible/],
+    ["dead message missing", { deadMessage: null }, /dead-channel message was not shown/],
+    ["other offer lost the dead message", { otherOffer: { payDisabled: true, message: "Pay 2 CKB & open" } }, /dead-channel message was not shown on another offer/],
+    ["other offer Pay not disabled", { otherOffer: { payDisabled: false, message: closedExit().otherOffer.message } }, /Pay was not disabled on another offer/],
+    ["other offer check failed", { otherOffer: { error: "Timeout 120000ms exceeded" } }, /another offer in the closed-channel browser could not be checked: Timeout/],
+    ["other offer never checked", { otherOffer: null }, /another offer in the closed-channel browser could not be checked/],
+    ["Pay offered on the closed offer", { payOffered: true }, /Pay was offered on the closed-channel offer/],
+    ["old page unreadable after the new purchase", { after: { error: "Target page closed" } }, /could not be read after the new purchase: Target page closed/],
+    ["old page never read after the new purchase", { after: undefined }, /could not be read after the new purchase/],
+    ["old record no longer abandoned", { after: { ...closedExit().after, state: "sent" } }, /old record or the dead-channel flag changed/],
+    ["old record lost its reason", { after: { ...closedExit().after, reason: null } }, /old record or the dead-channel flag changed/],
+    ["old record has another hash", { after: { ...closedExit().after, paymentHash: NEW_HASH } }, /old record or the dead-channel flag changed/],
+    ["dead flag cleared", { after: { ...closedExit().after, deadFlag: null } }, /old record or the dead-channel flag changed/],
+    ["old page sent after the new purchase", { after: { ...closedExit().after, sends: 1 } }, /old page sent a payment after the new purchase/],
+    ["old page resent after the new purchase", { after: { ...closedExit().after, resent: 1 } }, /old page sent a payment after the new purchase/],
+    ["old record counts a resend", { after: { ...closedExit().after, resends: 1 } }, /old page sent a payment after the new purchase/],
+    ["navigated to fresh offer", { freshOffer: true }, /navigated to a fresh offer/],
+    ["reason missing", { reason: null }, /reason channel_closed/],
+    ["closed channel listed no pending payment", { reason: "channel_closed_empty" }, /no pending payment on the closed channel, so the offer was not withdrawn/],
+    ["set-aside words without the withdrawal", { deadMessage: closedWords.replace(" This offer has been withdrawn so nobody can pay it again by mistake.", "") }, /offer was withdrawn/],
+    ["set-aside words say the payment did not go through", { deadMessage: closedWords.replace("The payee has not received your payment.", "Your payment did not go through.") }, /payee has not received the payment/],
+    ["set-aside words overclaim", { deadMessage: `${closedWords} The offer is still available.` }, /overclaims/],
+    ["set-aside words promise money back", { deadMessage: `${closedWords} Nothing was paid.` }, /overclaims/],
+    ["link to the withdrawn offer", { copyLink: "/app#/o/chrono-1705/offer-1" }, /does not link the challenge page/],
+    ["link to another challenge", { copyLink: "/app#/c/molecule-117" }, /does not link the challenge page/],
+    ["no link", { copyLink: null }, /does not link the challenge page/],
+    ["withdrawn offer still linked", { offerLinked: true }, /still links the withdrawn offer/],
+    ["other offer speaks of a payment", { otherOffer: { payDisabled: true, message: `${otherWords} Your payment did not go through.` } }, /speaks of a payment it never had/],
+    ["old offer not withdrawn", { withdrawn: { ...closedExit().withdrawn, offerStatus: 200 } }, /old offer was not withdrawn/],
+    ["withdrawal not read", { withdrawn: { error: "fetch failed" } }, /withdrawn offer could not be checked: fetch failed/],
+    ["withdrawal never checked", { withdrawn: undefined }, /withdrawn offer could not be checked/],
+    ["stock unchanged by the withdrawal", { withdrawn: { ...closedExit().withdrawn, stock: { id: "chrono-1705", open: 3, paid: 1 } } }, /drop the challenge's open offers by exactly one/],
+    ["stock dropped by two at the withdrawal", { withdrawn: { ...closedExit().withdrawn, stock: { id: "chrono-1705", open: 1, paid: 1 } } }, /drop the challenge's open offers by exactly one/],
+    ["withdrawal counted as paid", { withdrawn: { ...closedExit().withdrawn, stock: { id: "chrono-1705", open: 2, paid: 2 } } }, /drop the challenge's open offers by exactly one/],
+    ["stock before the row unread", { stockBefore: null }, /stock was not read before the row/],
+    ["record not abandoned", { state: "sent" }, /did not mark the purchase abandoned/],
+    ["server says paid", { serverUnpaid: false }, /old offer unpaid/],
+    ["channel claimed after press", { handoffsAfterExit: 1 }, /claimed by the closed-channel page/],
+    ["press not ready", { presses: [{ press: 1, outcome: "unknown" }] }, /did not log two fresh closed hub answers/],
+    ["shown before 120 s", { exitShown: { at: 166000, readyAt: 46473, verdict: { verdict: "ready", hub: "closed", payee: "unpaid" } } }, /before the channel was ready for 120 s/],
+  ]) {
+    assert.throws(() => judgeRecovery(closedExit(extra)), error, label);
+  }
+  assert.throws(() => judgeRecovery(stuckExit({ deadFlag: "1" })), /idle start-over set the dead-channel flag/);
+  assert.throws(() => judgeRecovery(stuckExit({ reason: "set_aside" })), /idle start-over record has a reason/);
+});
+
+test("a press only counts two fresh hub answers of the same quiet kind, never mixed, single or other answers", () => {
+  const hubAndPayee = (hubs, payee) => summarisePress([
+    ...hubs.map((status) => ({ press: 1, kind: "hub", status })),
+    { press: 1, kind: "payee", status: payee },
+  ], 1);
+  const hub = (...hubs) => hubAndPayee(hubs, "unpaid").hub;
+  assert.equal(hub("idle", "idle"), "idle");
+  assert.equal(hub("closed", "closed"), "closed");
+  assert.equal(hub("closed", "idle"), "mixed");
+  assert.equal(hub("idle", "closed"), "mixed");
+  assert.equal(hub("closed", "closed", "idle"), "mixed");
+  assert.equal(hub("idle"), null);
+  assert.equal(hub("closed"), null);
+  assert.equal(hub("closed", "busy"), "busy");
+  assert.equal(hub("idle", "unknown"), "unknown");
+  assert.equal(hub("closed", "closed", "busy"), "busy");
+  assert.equal(hubAndPayee(["closed", "closed"], "unpaid").payee, "unpaid");
+  assert.equal(hubAndPayee(["closed", "closed"], "paid").payee, "paid");
+  assert.equal(hubAndPayee(["closed", "closed"], "unknown").payee, "unknown");
+  // Answers logged for another press or another offer do not count.
+  const other = summarisePress([
+    { press: 2, kind: "hub", status: "closed" }, { press: 2, kind: "hub", status: "closed" },
+    { press: 2, kind: "payee", status: "unpaid" }, { press: 1, kind: "hub", status: "closed" },
+  ], 1);
+  assert.equal(other.hub, null);
+  assert.equal(other.payee, null);
+});
+
+test("the closed-channel verdict rejects a fresh-browser purchase of the withdrawn offer or its hash, a wrong claim count or report, or an old invoice or offer that comes back", () => {
+  const second = (extra) => ({ ...closedExit().second, ...extra });
+  for (const [label, extra, error] of [
+    ["fresh browser purchase failed", { second: { ...closedExit().second, bought: false, error: "Report opened not visible" } }, /could not be bought in a fresh browser: Report opened not visible/],
+    ["fresh browser not attempted", { second: null }, /could not be bought in a fresh browser/],
+    ["same offer bought again", { second: second({ offerId: "offer-1", sameOffer: true, paymentHash: OLD_HASH }) }, /not served a different offer of the same challenge/],
+    ["same offer id with another hash", { second: second({ offerId: "offer-1" }) }, /not served a different offer of the same challenge/],
+    ["sameOffer flag set", { second: second({ sameOffer: true }) }, /not served a different offer of the same challenge/],
+    ["another challenge", { second: second({ challengeId: "molecule-117" }) }, /not served a different offer of the same challenge/],
+    ["no offer id", { second: second({ offerId: null }) }, /not served a different offer of the same challenge/],
+    ["withdrawn hash paid", { second: second({ paymentHash: OLD_HASH }) }, /paid the withdrawn offer's payment hash/],
+    ["no payment hash", { second: second({ paymentHash: null }) }, /paid the withdrawn offer's payment hash/],
+    ["two purchase records", { second: second({ records: 2 }) }, /exactly one settled payment/],
+    ["sent twice", { second: second({ sends: 2 }) }, /exactly one settled payment/],
+    ["not settled", { second: second({ state: "paid" }) }, /exactly one settled payment/],
+    ["report not opened", { second: second({ reportOpened: false }) }, /exactly one settled payment/],
+    ["old invoice paid after the second purchase", { second: second({ oldInvoiceAfter: "paid" }) }, /old invoice was not unpaid after the second purchase/],
+    ["old invoice unread after the second purchase", { second: second({ oldInvoiceAfter: null }) }, /old invoice was not unpaid after the second purchase/],
+    ["old offer served again", { second: second({ oldOfferStatusAfter: 200 }) }, /old offer was served again after the second purchase/],
+    ["stock after: not paid", { second: second({ stockAfter: { id: "chrono-1705", open: 1, paid: 1 } }) }, /one withdrawn and one paid offer/],
+    ["stock after: open not dropped twice", { second: second({ stockAfter: { id: "chrono-1705", open: 2, paid: 2 } }) }, /one withdrawn and one paid offer/],
+    ["stock after unread", { second: second({ stockAfter: null }) }, /one withdrawn and one paid offer/],
+    ["no claim", { second: second({ claims: 0 }) }, /exactly one pool channel/],
+    ["two claims", { second: second({ claims: 2 }) }, /exactly one pool channel/],
+    ["old invoice turned paid", { second: second({ oldInvoicePoll: oldInvoicePoll((i) => (i === 3 ? "paid" : "unpaid")) }) }, /old invoice was reported paid/],
+    ["old invoice poll unknown", { second: second({ oldInvoicePoll: oldInvoicePoll((i) => (i === 2 ? "unknown" : "unpaid")) }) }, /could not confirm it stayed unpaid/],
+    ["old invoice poll missing", { second: second({ oldInvoicePoll: null }) }, /not polled after the fresh purchase/],
+    ["old invoice watched too briefly", { second: second({ oldInvoicePoll: { spanMs: 40000, checks: oldInvoicePoll().checks.slice(0, 9) } }) }, /watched unpaid for 45 s/],
+    ["old invoice polled fewer than 6 times", { second: second({ oldInvoicePoll: { spanMs: 45000,
+      checks: oldInvoicePoll().checks.filter((_, i) => i % 2 === 0) } }) }, /fewer than 6 times/],
+    ["old invoice poll's last check too early", { second: second({ oldInvoicePoll: { spanMs: 45000,
+      checks: oldInvoicePoll().checks.slice(0, 6) } }) }, /within 10 s of the end/],
+  ]) {
+    assert.throws(() => judgeRecovery(closedExit(extra)), error, label);
+  }
+});
+
+test("the start-over counts only the page's own hub answers logged in a row before it appeared", () => {
+  for (const [kind, judged, verdict] of [["idle", stuckExit, released], ["closed", closedExit, closedVerdict]]) {
+    const shown = (hubAnswers) => ({ exitShown: { ...judged().exitShown, hubAnswers } });
+    assert.equal(judgeRecovery(judged(shown([{ at: 160000, status: kind }, { at: 170000, status: kind }]))), verdict, `${kind}: two in a row up to the moment it appeared`);
+    for (const [label, answers] of [
+      ["none logged", []],
+      ["field missing", undefined],
+      ["one answer", [{ at: 165000, status: kind }]],
+      ["the last answer is busy", [{ at: 150000, status: kind }, { at: 160000, status: kind }, { at: 165000, status: "busy" }]],
+      ["the last answer failed", [{ at: 150000, status: kind }, { at: 160000, status: kind }, { at: 165000, status: null }]],
+      ["broken by another kind", [{ at: 150000, status: kind }, { at: 160000, status: kind === "idle" ? "closed" : "idle" }, { at: 165000, status: kind }]],
+      ["the second answer came after it appeared", [{ at: 160000, status: kind }, { at: 171000, status: kind }]],
+    ]) {
+      assert.throws(() => judgeRecovery(judged(shown(answers))), new RegExp(`without two ${kind} hub answers logged in a row`), `${kind}: ${label}`);
+    }
+  }
+});
+
+test("the closed-channel verdict passes when another stock challenge has no open offer, with that check skipped", () => {
+  assert.equal(judgeRecovery(closedExit({ otherOffer: { skipped: "molecule-117 has no open offer, so Pay on another offer was not checked" } })), closedVerdict);
+});
+
+// The old profile's page reloaded onto another offer, and the new browser context, each set aside
+// only under its own readiness record.
+test("closed-channel readiness set-aside covers the reloaded page's window and the new context before its Pay, each only on its own retried record", () => {
+  const postPay = "ErrorObject { code: ServerError(-32000), message: \"Send payment error: Failed to build route, Insufficient balance: max outbound liquidity 0 is insufficient, required amount: 100000000\", data: None }";
+  const shape = "%cERROR%c crates/fiber-lib/src/fiber/channel.rs:10%c channel failed color: white";
+  const n = routeLogs.length;
+  // [pre-Pay][reopen readiness]["between"][other-offer window][after it]
+  const row = (other, extra = {}) => ({ kind: "interrupted", readinessRetried: true, consoleBeforePay: n,
+    consoleErrors: [...routeLogs, ...routeLogs, "between", ...routeLogs, shape, postPay],
+    consoleBeforeReopen: n, consoleReopenReady: 2 * n, reopenReadinessRetried: true,
+    otherOfferConsole: { from: 2 * n + 1, to: 3 * n + 1, readinessRetried: true, ...other }, ...extra });
+  const own = row({});
+  setAsideReadinessLogs(own);
+  assert.deepEqual(own.otherOfferReadinessLogs, routeLogs);
+  assert.deepEqual(own.consoleErrors, ["between", shape, postPay], "another shape and lines after the window still count");
+  assert.equal(own.otherOfferConsole, undefined);
+  for (const [label, other, extra] of [
+    ["the reloaded page's own record shows no retry, though the reopened page's did", { readinessRetried: false }],
+    ["no readiness record read", { readinessRetried: undefined }],
+    ["window reversed", { to: 2 * n }],
+    ["not an interrupted row", {}, { kind: "purchase" }],
+  ]) {
+    const r = row(other, extra);
+    setAsideReadinessLogs(r);
+    assert.equal(r.otherOfferReadinessLogs, undefined, label);
+    assert.deepEqual(r.consoleErrors.slice(-(n + 2)), [...routeLogs, shape, postPay], label);
+  }
+
+  // The new context: its route lines before its own Pay are set aside on its own retried record and
+  // appended after the row's lines; a line after its Pay, another shape, and its not-found lines for
+  // the same hash all still count.
+  const own2 = notFoundLines("0x" + fakeHashA);
+  const second = (extra) => ({ kind: "purchase", readinessRetried: true, consoleBeforePay: n + 1,
+    consoleErrors: [...routeLogs, shape, postPay, ...own2], ...extra });
+  const withSecond = (page) => ({ kind: "interrupted", paymentHash: fakeHashA, consoleErrors: ["reopened", ...own2],
+    consoleBeforeReopen: 1, secondPage: page });
+  const r = withSecond(second());
+  setAsideReadinessLogs(r);
+  setAsideNotFoundLogs(r);
+  assert.deepEqual(r.secondReadinessLogs, routeLogs);
+  assert.deepEqual(r.notFoundLogs, own2, "only the reopened page's own not-found lines are set aside");
+  assert.deepEqual(r.consoleErrors, ["reopened", shape, postPay, ...own2]);
+  assert.equal(r.secondPage, undefined);
+  assert.equal(r.consoleSecondFrom, undefined);
+  const unretried = withSecond(second({ readinessRetried: false }));
+  setAsideReadinessLogs(unretried);
+  setAsideNotFoundLogs(unretried);
+  assert.equal(unretried.secondReadinessLogs, undefined, "the old row's retry never licenses the new context");
+  assert.deepEqual(unretried.consoleErrors, ["reopened", ...routeLogs, shape, postPay, ...own2]);
+  const neverPaid = withSecond(second({ consoleBeforePay: undefined }));
+  setAsideReadinessLogs(neverPaid);
+  assert.equal(neverPaid.secondReadinessLogs, undefined, "no Pay, no set-aside");
+});
+
+// Stubs for the browser pages and the network, so closedChannelRow runs end to end here.
+function stubPage(evaluations, text = closedExit().otherOffer.message) {
+  const calls = [];
+  return {
+    calls,
+    getByRole: (role, { name }) => ({ waitFor: async () => calls.push(["waitFor", role, String(name)]), isDisabled: async () => true }),
+    locator: () => ({ textContent: async () => text }),
+    reload: async () => calls.push(["reload"]),
+    evaluate: async () => evaluations.shift(),
+  };
+}
+
+async function runClosedRow({ open = 1, bought = { records: 1, offerId: "offer-2", challengeId: "chrono-1705", paymentHash: NEW_HASH, state: "settled", sends: 1 }, openFresh, offerStatus = 410 } = {}) {
+  const resumed = stubPage([false, { ...closedExit().after }]);
+  const freshPage = stubPage([bought]);
+  const result = { kind: "interrupted", challenge: "chrono-1705", throttled: true, handoffRequests: 0, consoleErrors: ["reopened"],
+    errors: [], failedRequests: [], blockedRequests: [], recovery: {} };
+  const log = {};
+  const asked = [];
+  const statuses = [];
+  let closed = 0;
+  let purchased = false;
+  const io = {
+    json: async (base, pathname) => { asked.push(pathname); return { status: "unpaid" }; },
+    status: async (base, pathname) => { statuses.push(pathname); return offerStatus; },
+    pollOldInvoice: async () => ({ poll: oldInvoicePoll(), log: { checks: oldInvoicePoll().checks } }),
+    inventory: async () => ({ offers: [{ id: "chrono-1705", ...(purchased ? { open: 1, paid: 2 } : { open: 2, paid: 1 }) }, { id: "molecule-117", open, paid: 0 }] }),
+    navigate: async (page, url) => page.calls.push(["navigate", url]),
+    pressPay: async (page, view) => {
+      view.readinessRetried = true;
+      view.consoleBeforePay = view.consoleErrors.length;
+      view.handoffRequests++;
+      purchased = true;
+    },
+    verifyOpened: async (page) => page.calls.push(["verifyOpened"]),
+    openFresh: openFresh ?? (async (view) => {
+      view.consoleErrors.push(...routeLogs);
+      return { page: freshPage, close: async () => { closed++; } };
+    }),
+  };
+  const out = await closedChannelRow({ resumed, base: new URL("https://example.test/"), result, offerId: "offer-1", paymentHash: OLD_HASH,
+    buyerChannel: "0x" + "e5".repeat(32), reopenedAt: 0, log, handoffsAtPress: 0 }, io);
+  return { out, result, resumed, freshPage, log, asked, statuses, closed: () => closed };
+}
+
+test("closedChannelRow runs end to end on stubs: checks the withdrawal, reloads onto another offer, buys from the challenge page in a new context and reads everything again", async () => {
+  const { out, result, resumed, freshPage, log, asked, statuses, closed } = await runClosedRow();
+  assert.equal(out.serverUnpaid, true);
+  assert.deepEqual(asked, ["/api/offers/offer-1/invoice-status?fresh=1", "/api/offers/offer-1/invoice-status?fresh=1"], "the old invoice is read before and after the second purchase");
+  assert.deepEqual(statuses, ["/api/offers/offer-1", "/api/offers/offer-1"], "the old offer is checked withdrawn before and after the second purchase");
+  assert.deepEqual(result.recovery.withdrawn, { offerStatus: 410, stock: { id: "chrono-1705", open: 2, paid: 1 } });
+  assert.deepEqual(log.oldInvoice.checks, oldInvoicePoll().checks);
+  assert.deepEqual(resumed.calls.slice(0, 2), [["navigate", "https://example.test/app#/c/molecule-117"], ["reload"]]);
+  assert.deepEqual(result.recovery.otherOffer, { payDisabled: true, message: closedExit().otherOffer.message });
+  assert.deepEqual(result.otherOfferConsole, { from: 1, to: 1, readinessRetried: false });
+  assert.deepEqual(freshPage.calls[0], ["navigate", "https://example.test/app#/c/chrono-1705"], "the new context opens the challenge page, not the old offer");
+  assert.ok(freshPage.calls.some(([step]) => step === "verifyOpened"));
+  assert.equal(closed(), 1, "the new context was closed");
+  assert.deepEqual({ ...out.second, oldInvoicePoll: null }, { bought: true, error: null, offerId: "offer-2", challengeId: "chrono-1705", records: 1,
+    paymentHash: NEW_HASH, state: "settled", sends: 1, claims: 1, reportOpened: true, sameOffer: false, oldInvoicePoll: null,
+    oldInvoiceAfter: "unpaid", oldOfferStatusAfter: 410, stockAfter: { id: "chrono-1705", open: 1, paid: 2 } });
+  assert.equal(result.second, out.second);
+  assert.equal(result.handoffRequests, 1);
+  assert.equal(result.recovery.handoffsAfterExit, 0);
+  assert.deepEqual(result.recovery.after, closedExit().after);
+  // The new context's lines stay apart until the set-aside, then count under its own record.
+  assert.deepEqual(result.secondPage.consoleErrors, routeLogs);
+  setAsideReadinessLogs(result);
+  assert.deepEqual(result.secondReadinessLogs, routeLogs);
+  assert.deepEqual(result.consoleErrors, ["reopened"]);
+  // And the row as collected passes.
+  assert.equal(judgeRecovery(closedExit({ second: out.second, otherOffer: result.recovery.otherOffer, after: result.recovery.after,
+    withdrawn: result.recovery.withdrawn })), closedVerdict);
+});
+
+test("closedChannelRow skips the other offer when its challenge has none open, and judges the offer the new context actually bought", async () => {
+  const skipped = await runClosedRow({ open: 0 });
+  assert.match(skipped.result.recovery.otherOffer.skipped, /molecule-117 has no open offer/);
+  assert.ok(!skipped.resumed.calls.some(([step]) => step === "reload" || step === "navigate"), "the skipped check still navigated");
+  assert.equal(skipped.result.otherOfferConsole, undefined);
+  assert.equal(judgeRecovery(closedExit({ second: skipped.out.second, otherOffer: skipped.result.recovery.otherOffer })), closedVerdict);
+
+  const same = await runClosedRow({ bought: { records: 1, offerId: "offer-1", challengeId: "chrono-1705", paymentHash: OLD_HASH, state: "settled", sends: 1 } });
+  assert.equal(same.out.second.sameOffer, true);
+  assert.equal(same.out.second.offerId, "offer-1");
+  assert.throws(() => judgeRecovery(closedExit({ second: same.out.second })), /not served a different offer of the same challenge/);
+
+  const served = await runClosedRow({ offerStatus: 200 });
+  assert.throws(() => judgeRecovery(closedExit({ second: served.out.second, withdrawn: served.result.recovery.withdrawn })), /old offer was not withdrawn/);
+
+  const failed = await runClosedRow({ openFresh: async () => { throw new Error("browserType.newContext: failed\nmore"); } });
+  assert.deepEqual([failed.out.second.bought, failed.out.second.error, failed.out.second.claims], [false, "browserType.newContext: failed", 0]);
+  assert.deepEqual(failed.result.recovery.after, closedExit().after, "the old page is still read after a failed new purchase");
+  assert.throws(() => judgeRecovery(closedExit({ second: failed.out.second })), /could not be bought in a fresh browser: browserType.newContext: failed/);
 });

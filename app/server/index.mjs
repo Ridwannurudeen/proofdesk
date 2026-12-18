@@ -16,7 +16,7 @@ import { Catalog, validId } from "./offers.mjs";
 import { VisitorStore, PROGRAMS, VISITOR_ID, programOf, validateVisitorChallenge, verifySignature, fulfilmentStatement } from "./visitor.mjs";
 import { JobQueue, JOB_ID, validateInput } from "./jobs.mjs";
 import { RouteHealth } from "./health.mjs";
-import { PayeeStatus, HubChannelStatus, CHANNEL_ID } from "./routes.mjs";
+import { PayeeStatus, HubChannelStatus, HubChannelList, CHANNEL_ID, heldOffers, quarantineTainted } from "./routes.mjs";
 import { loadRecording } from "./recording.mjs";
 
 const TYPES = {
@@ -33,6 +33,12 @@ const TYPES = {
 const CACHEABLE_TYPES = new Set([".js", ".mjs", ".css", ".wasm", ".svg", ".woff2"]);
 const MAX_BODY = 2 * 1024 * 1024;
 const compress = promisify(gzip);
+
+// Waits for `p`, at most `ms`; never rejects.
+export function withinBootBudget(p, ms = 10000) {
+  let timer;
+  return Promise.race([p.catch(() => {}), new Promise((resolve) => { timer = setTimeout(resolve, ms); })]).finally(() => clearTimeout(timer));
+}
 
 export async function createApp(cfg, { admin = null } = {}) {
   const hub = new Hub(cfg.hubRpc);
@@ -108,14 +114,30 @@ export async function createApp(cfg, { admin = null } = {}) {
     },
   });
   const hubStatusLimiter = new RateLimit(60, 60 * 1000);
-  const hubChannelStatus = new HubChannelStatus({ hub: new Hub(cfg.hubRpc, { timeoutMs: 2000 }), ttlMs: 2000 });
+  // The hub's channel list, shared by the hold (reused for 5 s) and the sweep (read fresh).
+  const channelList = new HubChannelList({ hub: new Hub(cfg.hubRpc, { timeoutMs: 2000 }) });
+  // Unpaid offers among `ids` held off sale while a payment to their hash is in flight on the hub.
+  const heldIn = async (ids) => heldOffers({ catalog, ids, list: await channelList.read() });
+  // Withdraws offers whose payment hash a channel the hub closed (or is closing) still holds: at
+  // boot, every 5 minutes, and with each channel list a hub-status request reads. One run at a
+  // time; a list that arrives during a run is not swept (the next one is).
+  let quarantining = null;
+  const quarantine = (answer) => (quarantining ??= (async () => quarantineTainted({ catalog, answer: answer ?? await channelList.read({ fresh: true }) }))()
+    .finally(() => { quarantining = null; }));
+  const hubChannelStatus = new HubChannelStatus({ hub: new Hub(cfg.hubRpc, { timeoutMs: 2000 }), ttlMs: 2000, onAnswer: (r) => {
+    channelList.seen(r);
+    quarantine(r);
+  } });
+  const booted = quarantine();
+  const quarantineTimer = setInterval(() => quarantine(), 5 * 60 * 1000);
+  quarantineTimer.unref();
   const routeHealth = new RouteHealth({
     hub,
     statusFile: path.join(cfg.poolDir, "health.json"),
     // payee from the hub's own parse of the offer's invoice, price from the served challenge
     lookup: async (offerId) => {
       const offer = catalog.readOffer(offerId);
-      if (!offer || catalog.isConsumed(offerId)) return null;
+      if (!offer || !catalog.isOpen(offerId)) return null;
       const challenge = catalog.challenge(offer.meta.challenge_id);
       if (!challenge) return null;
       const { payee } = await catalog.invoiceInfo(offerId, offer.invoice);
@@ -264,7 +286,7 @@ export async function createApp(cfg, { admin = null } = {}) {
     // job marked done, in one step.
     jobs.taken(job.job_id);
     if (catalog.offerCount() >= cfg.offersMax) throw Object.assign(new Error("this server holds as many offers as it can"), { status: 507 });
-    const open = catalog.offerIds(cid).filter((o) => !catalog.isConsumed(o)).length;
+    const open = catalog.offerIds(cid).filter((o) => catalog.isOpen(o)).length;
     if (open >= cfg.offersPerChallenge) throw Object.assign(new Error(`this challenge already has ${open} unpaid offer(s)`), { status: 409 });
     catalog.writeOffer(body.offer_id, { receipt, invoice: body.invoice, meta: { challenge_id: cid, payee: meta.payee } });
     jobs.done(job.job_id, body.offer_id);
@@ -325,7 +347,7 @@ export async function createApp(cfg, { admin = null } = {}) {
         if (!validId(offerId)) return json(res, 400, { error: "bad offer id" });
         if (await researcherOnline() === false) {
           const offer = catalog.readOffer(offerId);
-          if (!offer || catalog.isConsumed(offerId) || !catalog.challenge(offer.meta.challenge_id)) {
+          if (!offer || !catalog.isOpen(offerId) || !catalog.challenge(offer.meta.challenge_id)) {
             return json(res, 404, { error: "unknown offer" });
           }
           Object.assign(out, { can_carry: false, reason: "unreachable" });
@@ -475,7 +497,8 @@ export async function createApp(cfg, { admin = null } = {}) {
       const id = url.searchParams.get("challenge");
       if (!validId(id) || !catalog.challengeBytes(id)) return json(res, 404, { error: "unknown challenge" });
       const exclude = (url.searchParams.get("exclude") ?? "").split(",").filter(validId).slice(0, 100);
-      const next = catalog.next(id, exclude);
+      const held = await heldIn(catalog.offerIds(id).filter((o) => catalog.isOpen(o)));
+      const next = catalog.next(id, [...exclude, ...held]);
       return next ? json(res, 200, next) : json(res, 404, { error: "no unpaid offer for this challenge" });
     }
     m = /^\/api\/offers\/([^/]+)\/(receipt\.bin|meta\.json)$/.exec(p);
@@ -488,6 +511,8 @@ export async function createApp(cfg, { admin = null } = {}) {
     m = /^\/api\/offers\/([^/]+)$/.exec(p);
     if (get && m) {
       const offer = catalog.readOffer(m[1]);
+      if (offer && catalog.isRetired(m[1]) && !catalog.isConsumed(m[1])) return json(res, 410, { error: "this offer has been withdrawn: a payment to it is held on a payment channel the Proofdesk hub closed, so it must not be paid again. Open the challenge for a fresh offer." });
+      if (offer && catalog.isOpen(m[1]) && (await heldIn([m[1]])).has(m[1])) return json(res, 410, { error: "a payment to this offer is in flight through the Proofdesk hub, so it is not on sale right now. Open the challenge for a fresh offer." });
       return offer ? json(res, 200, offer) : json(res, 404, { error: "unknown offer" });
     }
     m = /^\/api\/offers\/([^/]+)\/settled$/.exec(p);
@@ -506,10 +531,17 @@ export async function createApp(cfg, { admin = null } = {}) {
       if (!offer) return json(res, 404, { error: "unknown offer" });
       if (await researcherOnline() === false) return json(res, 200, { status: "unknown", checked_at: new Date().toISOString() });
       const fresh = url.searchParams.get("fresh") === "1";
-      return json(res, 200, await payeeStatus.check(offerId, { fresh }));
+      // `withdrawn` and `held`: the offer is off sale for good, or while a payment to its hash is
+      // in flight on the hub; the page never sends that payment again in either case.
+      const withdrawn = catalog.isRetired(offerId);
+      const held = !withdrawn && (await heldIn([offerId])).has(offerId);
+      return json(res, 200, { ...(await payeeStatus.check(offerId, { fresh })), withdrawn, held });
     }
-    // Whether the hub sees anything in flight on one buyer channel, for an offer whose payment
-    // looks stuck in the browser. Read-only; "idle" only on the hub's clear answer.
+    // Whether the hub sees anything in flight on one buyer channel, or has closed it holding only
+    // this offer's stuck payment (or nothing), for an offer whose payment looks stuck in the
+    // browser. "idle" or "closed" only on the hub's clear answer, "busy" or "unknown" otherwise.
+    // When the hub's list shows this offer's payment hash on a channel that is not ready, the
+    // offer is retired at once (that hash must never be paid again); `withdrawn` says whether it is.
     m = /^\/api\/offers\/([^/]+)\/hub-status$/.exec(p);
     if (get && m) {
       if (!hubStatusLimiter.take(clientKey(req, cfg.trustProxy))) return json(res, 429, { error: "too many hub status requests; try again later" });
@@ -517,10 +549,19 @@ export async function createApp(cfg, { admin = null } = {}) {
       const channelId = url.searchParams.get("channel");
       if (!validId(offerId)) return json(res, 400, { error: "bad offer id" });
       if (typeof channelId !== "string" || !CHANNEL_ID.test(channelId)) return json(res, 400, { error: "channel must be 0x and 64 lowercase hex characters" });
-      if (!catalog.readOffer(offerId)) return json(res, 404, { error: "unknown offer" });
+      const offer = catalog.readOffer(offerId);
+      if (!offer) return json(res, 404, { error: "unknown offer" });
       if (catalog.isConsumed(offerId)) return json(res, 200, { status: "unknown", checked_at: new Date().toISOString() });
       const fresh = url.searchParams.get("fresh") === "1";
-      return json(res, 200, await hubChannelStatus.check(channelId, { fresh }));
+      let hash = null;
+      try {
+        hash = await catalog.hashOf(offerId, offer.invoice);
+      } catch {
+        hash = null;
+      }
+      const { held, ...answer } = await hubChannelStatus.check(channelId, { fresh, hash });
+      if (held && !catalog.isConsumed(offerId)) catalog.retire(offerId, "hub_closed_channel");
+      return json(res, 200, { ...answer, withdrawn: catalog.isRetired(offerId) });
     }
 
     if (post && p === "/api/handoff") {
@@ -584,12 +625,15 @@ export async function createApp(cfg, { admin = null } = {}) {
       else res.end();
     }
   });
-  return { server, catalog, pool, hubInfo, maintainerPubkey, visitors, jobs, sweep };
+  return { server, catalog, pool, hubInfo, maintainerPubkey, visitors, jobs, sweep, quarantine, booted };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const cfg = loadConfig();
-  const { server, pool, maintainerPubkey, catalog } = await createApp(cfg);
+  const { server, pool, maintainerPubkey, catalog, booted } = await createApp(cfg);
+  // The boot quarantine sweep finishes (or fails safe) before any offer is served, but never
+  // delays serving by more than 10 s.
+  await withinBootBudget(booted);
   for (const id of catalog.refused()) {
     console.warn(`refusing challenge ${id}: its id or maintainer_pubkey does not match this server's maintainer key`);
   }

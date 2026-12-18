@@ -39,36 +39,58 @@ const fiberRouteLog = /^(?:%cERROR%c crates\/fiber-lib\/src\/(?:fiber|rpc)\/paym
 // readiness dry run that failed and then succeeded. In an interrupted row, also those the
 // reopened page logged between the reopen and the gate's first sight of its channel ready (or the
 // first press, if earlier), and only when that page's own readiness record shows a dry run that
-// failed and then succeeded. Everything else still fails the session. Runs before
-// setAsideNotFoundLogs(), whose reopen index it keeps in step.
+// failed and then succeeded. In a closed-channel row, the same rule covers two more pages, each
+// judged only by its own readiness record: the old profile's page reloaded onto another stock
+// offer (its lines from the reload to the end of that check, a page that never presses Pay), and
+// the new browser context (its own lines before its Pay, kept in result.secondPage until here and
+// then appended after the row's own lines, from result.consoleSecondFrom). Everything else still
+// fails the session. Runs before setAsideNotFoundLogs(), whose reopen index it keeps in step.
 export function setAsideReadinessLogs(result) {
   const pre = Boolean(result.readinessRetried) && result.consoleBeforePay != null;
   const from = result.consoleBeforeReopen;
   const to = result.consoleReopenReady;
   const reopen = result.kind === "interrupted" && result.reopenReadinessRetried === true &&
     Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to >= from;
-  if (!pre && !reopen) return;
-  const kept = [];
-  const before = [];
-  const reopened = [];
-  let shift = 0;
-  result.consoleErrors.forEach((line, i) => {
-    const inPre = pre && i < result.consoleBeforePay;
-    const inReopen = reopen && i >= from && i < to;
-    if (!fiberRouteLog.test(line) || !(inPre || inReopen)) return kept.push(line);
-    (inPre ? before : reopened).push(line);
-    if (Number.isInteger(from) && i < from) shift++;
-  });
-  if (pre) {
-    result.readinessLogs = before;
-    result.consoleBeforePay = null;
+  const other = result.otherOfferConsole;
+  const otherPage = result.kind === "interrupted" && other?.readinessRetried === true &&
+    Number.isInteger(other.from) && Number.isInteger(other.to) && other.from >= 0 && other.to >= other.from;
+  const second = result.secondPage;
+  delete result.secondPage;
+  if (second) {
+    setAsideReadinessLogs(second);
+    if (second.readinessLogs?.length) result.secondReadinessLogs = second.readinessLogs;
   }
-  if (reopen) {
-    result.reopenReadinessLogs = reopened;
-    result.consoleReopenReady = null;
+  if (pre || reopen || otherPage) {
+    const kept = [];
+    const before = [];
+    const reopened = [];
+    const others = [];
+    let shift = 0;
+    result.consoleErrors.forEach((line, i) => {
+      const inPre = pre && i < result.consoleBeforePay;
+      const inReopen = reopen && i >= from && i < to;
+      const inOther = otherPage && i >= other.from && i < other.to;
+      if (!fiberRouteLog.test(line) || !(inPre || inReopen || inOther)) return kept.push(line);
+      (inPre ? before : inReopen ? reopened : others).push(line);
+      if (Number.isInteger(from) && i < from) shift++;
+    });
+    if (pre) {
+      result.readinessLogs = before;
+      result.consoleBeforePay = null;
+    }
+    if (reopen) {
+      result.reopenReadinessLogs = reopened;
+      result.consoleReopenReady = null;
+    }
+    if (otherPage) result.otherOfferReadinessLogs = others;
+    if (Number.isInteger(from)) result.consoleBeforeReopen = from - shift;
+    result.consoleErrors = kept;
   }
-  if (Number.isInteger(from)) result.consoleBeforeReopen = from - shift;
-  result.consoleErrors = kept;
+  delete result.otherOfferConsole;
+  if (second) {
+    result.consoleSecondFrom = result.consoleErrors.length;
+    result.consoleErrors.push(...second.consoleErrors);
+  }
 }
 
 const fiberNotFoundLog = /^(?:%cERROR%c crates\/fiber-lib\/src\/(?:fiber|rpc)\/payment\.rs:\d+%c |ErrorObject \{ )/;
@@ -76,8 +98,11 @@ const fiberNotFoundLog = /^(?:%cERROR%c crates\/fiber-lib\/src\/(?:fiber|rpc)\/p
 const isStrictNotFound = (line) => /payment session not found/i.test(line);
 
 // Set aside Fiber "Payment session not found" console errors logged after reopen in an
-// interrupted row when they name that row's own 64-hex payment hash.
+// interrupted row when they name that row's own 64-hex payment hash. Lines from a closed-channel
+// row's new browser context (from result.consoleSecondFrom) are never set aside here.
 export function setAsideNotFoundLogs(result) {
+  const end = Number.isInteger(result.consoleSecondFrom) ? result.consoleSecondFrom : result.consoleErrors.length;
+  delete result.consoleSecondFrom;
   if (result.kind !== "interrupted") return;
   if (!Number.isInteger(result.consoleBeforeReopen) || result.consoleBeforeReopen < 0) return;
   if (typeof result.paymentHash !== "string" || !/^(?:0x)?[0-9a-f]{64}$/i.test(result.paymentHash)) return;
@@ -85,9 +110,10 @@ export function setAsideNotFoundLogs(result) {
   const hasOwnHash = new RegExp(`(?:^|[^0-9a-f])(?:0x)?${bareHash}(?![0-9a-f])`, "i");
   const matches = (line) => fiberNotFoundLog.test(line) && isStrictNotFound(line) && hasOwnHash.test(line);
   const before = result.consoleErrors.slice(0, result.consoleBeforeReopen);
-  const after = result.consoleErrors.slice(result.consoleBeforeReopen);
+  const after = result.consoleErrors.slice(result.consoleBeforeReopen, Math.max(end, result.consoleBeforeReopen));
+  const fresh = result.consoleErrors.slice(Math.max(end, result.consoleBeforeReopen));
   result.notFoundLogs = after.filter(matches);
-  result.consoleErrors = [...before, ...after.filter((line) => !matches(line))];
+  result.consoleErrors = [...before, ...after.filter((line) => !matches(line)), ...fresh];
   result.consoleBeforeReopen = null;
 }
 const round = (ms) => Math.round(ms * 10) / 10;
@@ -107,11 +133,15 @@ export function recoveryLeft(sample, reopenedAt, now = Date.now(), seenReadyMs =
 
 // Interrupted payment outcomes. Recovered: the same payment settled and its report opened,
 // directly or after the one guarded resend, Fiber's failure verdict released the offer, or a
-// payment stuck in the browser was set aside on a press after the hub and the payee confirmed it
-// had not arrived, and a fresh offer was then bought over the same channel.
+// payment stuck in the browser was set aside on a press after the payee confirmed it unpaid and
+// the hub either showed nothing in flight on the channel (a fresh offer was then bought over the
+// same channel) or showed it closed holding only that payment, pending (the server withdrew the
+// old offer, since the hub's on-chain commitment holds the payment locked to its hash, and a
+// different offer of the same challenge was then bought in a new browser context).
 const released = "stuck payment released after hub confirmation";
-const recovered = new Set(["settled and opened", "resent once and opened", "failed and released", released]);
-const paidBy = { "settled and opened": 1, "resent once and opened": 1, "failed and released": 0, "released without Fiber failure": 0, "unpaid and buyable": 0, [released]: 1 };
+const closedReleased = "stuck payment set aside after the hub closed the channel";
+const recovered = new Set(["settled and opened", "resent once and opened", "failed and released", released, closedReleased]);
+const paidBy = { "settled and opened": 1, "resent once and opened": 1, "failed and released": 0, "released without Fiber failure": 0, "unpaid and buyable": 0, [released]: 1, [closedReleased]: 1 };
 const exitRuleMs = 120000;
 
 // A sample shows a payment genuinely in flight when Fiber still has it as Created or Inflight
@@ -165,10 +195,16 @@ export function judgeRecovery(r) {
     assert.equal(r.presses?.length ?? 0, 0, "a start-over press was logged without a press");
   }
   if (r.exitShown) {
-    assert.ok(r.exitShown.verdict?.hub === "idle" && r.exitShown.verdict?.payee === "unpaid",
+    assert.ok(["idle", "closed"].includes(r.exitShown.verdict?.hub) && r.exitShown.verdict?.payee === "unpaid",
       "the start-over appeared without both the hub and the payee confirming");
     assert.ok(Number.isFinite(r.exitShown.at) && Number.isFinite(r.exitShown.readyAt) && r.exitShown.at - r.exitShown.readyAt >= exitRuleMs,
       "the start-over appeared before the channel was ready for 120 s");
+    // The page itself logged the answers: the last ones before the control appeared are at
+    // least two of the shown kind in a row.
+    const answers = Array.isArray(r.exitShown.hubAnswers) ? r.exitShown.hubAnswers.filter(({ at }) => at <= r.exitShown.at) : [];
+    let run = 0;
+    for (let i = answers.length - 1; i >= 0 && answers[i].status === r.exitShown.verdict.hub; i--) run++;
+    assert.ok(run >= 2, `the start-over appeared without two ${r.exitShown.verdict.hub} hub answers logged in a row before it`);
   }
   if (r.exitPressed) {
     assert.ok(r.exitShown, "the start-over was pressed without being recorded as shown");
@@ -182,6 +218,73 @@ export function judgeRecovery(r) {
       }
       assert.equal(r.state, "abandoned", "the start-over did not mark the purchase abandoned");
     }
+    const closedKind = r.exitShown.verdict.hub === "closed" || r.pressAnswers?.hub === "closed" ||
+      r.reason === "channel_closed" || r.reason === "channel_closed_empty";
+    if (closedKind) {
+      assert.equal(r.exitShown.verdict.hub, "closed", "the closed-channel set-aside was not shown on a closed hub answer");
+      assert.equal(r.presses.at(-1)?.outcome, "ready", "the closed-channel press did not log two fresh closed hub answers and an unpaid payee answer");
+      assert.ok(r.pressAnswers?.hub === "closed" && r.pressAnswers?.payee === "unpaid",
+        "the closed-channel press did not log two fresh closed hub answers and an unpaid payee answer");
+      assert.equal(r.state, "abandoned", "the closed-channel press did not mark the purchase abandoned");
+      assert.equal(r.reason, "channel_closed", r.reason === "channel_closed_empty"
+        ? "the hub's list showed no pending payment on the closed channel, so the offer was not withdrawn; this row expects the observed case"
+        : "the abandoned channel-closed record did not keep reason channel_closed");
+      assert.equal(r.deadFlag, "1", "the closed-channel press did not set the dead-channel flag");
+      assert.equal(r.deadVisible, true, "the dead-channel message was not visible after the closed-channel press");
+      assert.match(r.deadMessage ?? "", /hub closed your payment channel/i, "the dead-channel message was not shown after the closed-channel press");
+      assert.match(r.deadMessage, /The payee has not received your payment\. This offer has been withdrawn so nobody can pay it again by mistake\./,
+        "the set-aside message did not say the payee has not received the payment and the offer was withdrawn");
+      assert.doesNotMatch(r.deadMessage, /still available|nothing was paid|did not go through|returns on chain/i, "the set-aside message overclaims");
+      assert.ok(r.challenge && r.copyLink === `/app#/c/${r.challenge}`, "the set-aside message does not link the challenge page");
+      assert.equal(r.offerLinked, false, "the set-aside message still links the withdrawn offer");
+      assert.equal(r.payOffered, false, "Pay was offered on the closed-channel offer");
+      const other = r.otherOffer;
+      assert.ok(other && !other.error, `another offer in the closed-channel browser could not be checked${other?.error ? `: ${other.error}` : ""}`);
+      if (!other.skipped) {
+        assert.equal(other.payDisabled, true, "Pay was not disabled on another offer in the closed-channel browser");
+        assert.match(other.message ?? "", /payment channel was closed by the Proofdesk hub/i,
+          "the dead-channel message was not shown on another offer in the closed-channel browser");
+        assert.doesNotMatch(other.message, /your payment did not|did not go through|nothing was paid/i,
+          "another offer's dead-channel message speaks of a payment it never had");
+      }
+      assert.ok(!r.freshOffer, "the closed-channel press navigated to a fresh offer instead of staying on the offer");
+      assert.equal(r.serverUnpaid, true, "the server does not report the old offer unpaid");
+      assert.equal(r.handoffsAfterExit, 0, "a channel was claimed by the closed-channel page after the press");
+      // The server withdrew the old offer: its own GET refuses it, and the challenge's stock lost
+      // exactly one open offer with none paid.
+      const before = r.stockBefore;
+      const w = r.withdrawn;
+      assert.ok(before && Number.isInteger(before.open) && Number.isInteger(before.paid), "the challenge's stock was not read before the row");
+      assert.ok(w && !w.error, `the withdrawn offer could not be checked${w?.error ? `: ${w.error}` : ""}`);
+      assert.equal(w.offerStatus, 410, "the old offer was not withdrawn: its GET did not answer 410");
+      assert.ok(w.stock?.open === before.open - 1 && w.stock?.paid === before.paid,
+        "the withdrawal did not drop the challenge's open offers by exactly one with none paid");
+      const second = r.second;
+      assert.ok(second?.bought, `a different offer could not be bought in a fresh browser${second?.error ? `: ${second.error}` : ""}`);
+      assert.ok(second.sends === 1 && second.records === 1 && second.state === "settled" && second.reportOpened === true,
+        "the fresh browser did not make exactly one settled payment and open its report");
+      assert.ok(second.challengeId === r.challenge && typeof second.offerId === "string" && second.offerId !== r.offerId && second.sameOffer === false,
+        "the fresh browser was not served a different offer of the same challenge");
+      assert.ok(/^[\da-f]{64}$/.test(second.paymentHash ?? "") && second.paymentHash !== r.oldHash,
+        "the fresh browser paid the withdrawn offer's payment hash");
+      assert.equal(second.claims, 1, "the fresh browser did not claim exactly one pool channel");
+      assertOldInvoiceUnpaid(second);
+      assert.equal(second.oldInvoiceAfter, "unpaid", "the old invoice was not unpaid after the second purchase");
+      assert.equal(second.oldOfferStatusAfter, 410, "the old offer was served again after the second purchase");
+      assert.ok(second.stockAfter?.open === before.open - 2 && second.stockAfter?.paid === before.paid + 1,
+        "after the second purchase the challenge's stock did not show one withdrawn and one paid offer");
+      // Read again after the new purchase: the old record stays set aside and was never sent
+      // again from the old page.
+      const after = r.after;
+      assert.ok(after && !after.error, `the closed-channel page could not be read after the new purchase${after?.error ? `: ${after.error}` : ""}`);
+      assert.ok(after.state === "abandoned" && after.reason === "channel_closed" && after.paymentHash === r.oldHash &&
+        after.deadFlag === "1", "the old record or the dead-channel flag changed after the new purchase");
+      assert.ok(after.sends === 0 && after.resent === 0 && after.resends === 0,
+        "the old page sent a payment after the new purchase");
+      return closedReleased;
+    }
+    assert.equal(r.deadFlag ?? null, null, "the idle start-over set the dead-channel flag");
+    assert.equal(r.reason ?? null, null, "the idle start-over record has a reason");
     assert.equal(r.presses.at(-1)?.outcome, "ready", "the press that abandoned did not log two fresh idle hub answers and an unpaid payee answer");
     assert.ok(r.pressAnswers?.hub === "idle" && r.pressAnswers?.payee === "unpaid",
       "the press did not log fresh idle hub and unpaid payee answers");
@@ -288,6 +391,18 @@ async function json(base, pathname) {
   const res = await fetch(new URL(pathname, base), { redirect: "error", signal: AbortSignal.timeout(15000) });
   assert.ok(res.ok, `${pathname} returned HTTP ${res.status}`);
   return res.json();
+}
+
+// The HTTP status of one GET, for an answer that is not 2xx (a withdrawn offer answers 410).
+async function httpStatus(base, pathname) {
+  const res = await fetch(new URL(pathname, base), { redirect: "error", signal: AbortSignal.timeout(15000) });
+  await res.body?.cancel();
+  return res.status;
+}
+
+// The stock challenge the catalogue features (the first with an open offer, as the app picks it).
+function featuredStock(inv) {
+  return stockIds.map((id) => inv?.offers?.find((row) => row.id === id)).find((row) => row?.open > 0) ?? null;
 }
 
 async function inventory(base) {
@@ -498,6 +613,37 @@ async function verifyOpened(page) {
   await page.waitForFunction(() => window.__pdTimings?.serverSettlementDone != null);
 }
 
+async function pollOldInvoice(base, offerId, buyerChannel, page, paymentHash, reopenedAt) {
+  // Poll the old invoice at the payee on a fixed 5 s schedule for 45 s and record what the
+  // node, channel and hub show at the end.
+  const poll = { checks: [], spanMs: 0 };
+  const pollStart = Date.now();
+  for (let target = 0; target <= oldInvoicePollMs; target += oldInvoiceEveryMs) {
+    const wait = pollStart + target - Date.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    const at = Date.now() - pollStart;
+    let status;
+    try {
+      const body = await json(base, `/api/offers/${encodeURIComponent(offerId)}/invoice-status?fresh=1`);
+      status = body?.status ?? "unknown";
+    } catch (error) {
+      status = `error: ${clean(error.message)}`;
+    }
+    poll.checks.push({ at, status });
+  }
+  poll.spanMs = Date.now() - pollStart;
+  const endSample = await sampleInterruption(page, paymentHash, reopenedAt, offerId);
+  const endHub = buyerChannel
+    ? await json(base, `/api/offers/${encodeURIComponent(offerId)}/hub-status?channel=${encodeURIComponent(buyerChannel)}&fresh=1`)
+      .then((body) => body?.status ?? "unknown", (error) => `unread: ${clean(error.message)}`)
+    : "no channel";
+  return { poll, log: { checks: poll.checks, spanMs: poll.spanMs,
+    payment: endSample.payment?.status ?? endSample.payment?.error ?? "unread",
+    offeredTlc: Array.isArray(endSample.channels) ? endSample.channels.map((c) => c.offered).join(",") || "none"
+      : typeof endSample.channels === "string" ? endSample.channels : "unread",
+    hub: endHub } };
+}
+
 async function pressPay(page, result) {
   await setUpChannel(page);
   const action = await payEnabled(page);
@@ -507,7 +653,128 @@ async function pressPay(page, result) {
   await action.click();
 }
 
-async function interrupted(page, open, close, result, base) {
+// Fresh hub answers a start-over or set-aside press logged, grouped by press. A press only
+// counts with at least two answers and all of the same quiet kind (idle or closed); any
+// other or mixed answer is never a quiet kind. Exported for unit tests.
+export function summarisePress(freshAnswers, press) {
+  const own = freshAnswers.filter((a) => a.press === press);
+  const hubs = own.filter((a) => a.kind === "hub").map((a) => a.status);
+  const payees = own.filter((a) => a.kind === "payee").map((a) => a.status);
+  const same = (kind) => hubs.length >= 2 && hubs.every((h) => h === kind);
+  const hub = same("idle") ? "idle" : same("closed") ? "closed"
+    : hubs.find((h) => h !== "idle" && h !== "closed") ?? (hubs.length >= 2 ? "mixed" : null);
+  return { hub, payee: payees.find((p) => p !== "unpaid") ?? payees[0] ?? null, hubs, payees };
+}
+
+// The closed-channel row after its press. The old offer must be withdrawn (its GET answers 410
+// and the challenge's stock shows one fewer open offer), then the old invoice is polled unpaid
+// for 45 s. The same browser profile is reloaded onto another stock offer, which must keep Pay
+// disabled with the dead-channel message (skipped with a note when that challenge has no open
+// offer). A new browser context with fresh storage then opens the challenge page and buys the
+// offer it is served, which must be a different one; the old invoice, the old offer and the stock
+// are read again after it. Finally the old page's record and its send counts are read again.
+// Browser and network steps are injected (io) so a unit test can run the whole block without
+// either.
+export async function closedChannelRow(s, io) {
+  const { resumed, base, result, offerId, paymentHash, buyerChannel, reopenedAt, log, handoffsAtPress } = s;
+  const challenge = result.challenge;
+  const offerPath = `/api/offers/${encodeURIComponent(offerId)}`;
+  const stockOf = async () => (await io.inventory(base)).offers.find(({ id }) => id === challenge) ?? null;
+  const serverUnpaid = (await io.json(base, `${offerPath}/invoice-status?fresh=1`)).status === "unpaid";
+  try {
+    result.recovery.withdrawn = { offerStatus: await io.status(base, offerPath), stock: await stockOf() };
+  } catch (error) {
+    result.recovery.withdrawn = { error: clean(error.message.split("\n")[0]) };
+  }
+  const polled = await io.pollOldInvoice(base, offerId, buyerChannel, resumed, paymentHash, reopenedAt);
+  log.oldInvoice = polled.log;
+  const second = { bought: false, error: null, offerId: null, challengeId: null, records: null, paymentHash: null, state: null,
+    sends: null, claims: 0, reportOpened: false, sameOffer: false, oldInvoicePoll: polled.poll,
+    oldInvoiceAfter: null, oldOfferStatusAfter: null, stockAfter: null };
+  const other = stockIds.find((id) => id !== result.challenge);
+  try {
+    const open = (await io.inventory(base)).offers.find(({ id }) => id === other)?.open ?? 0;
+    if (open < 1) {
+      result.recovery.otherOffer = { skipped: `${other} has no open offer, so Pay on another offer was not checked` };
+    } else {
+      // A full reload, so the dead-channel flag must survive a fresh page and that page's
+      // readiness record is its own.
+      const from = result.consoleErrors.length;
+      await io.navigate(resumed, new URL(`/app#/c/${other}`, base).href);
+      await resumed.reload({ waitUntil: "domcontentloaded" });
+      await resumed.getByRole("heading", { name: "Review and pay", exact: true }).waitFor();
+      const otherPay = resumed.getByRole("button", { name: payName });
+      await otherPay.waitFor();
+      result.recovery.otherOffer = { payDisabled: await otherPay.isDisabled(),
+        message: await resumed.locator("#payment-progress").textContent() };
+      result.otherOfferConsole = { from, to: result.consoleErrors.length,
+        readinessRetried: await resumed.evaluate(() => Object.values(window.__pdTimings?.channelReadiness?.dryRuns ?? {})
+          .some(({ first, success }) => Boolean(first?.error) && success != null && success.at > first.at)) };
+    }
+  } catch (error) {
+    result.recovery.otherOffer = { error: clean(error.message.split("\n")[0]) };
+  }
+  const handoffsBeforeSecond = result.handoffRequests;
+  result.recovery.handoffsAfterExit = handoffsAtPress == null ? 0 : handoffsBeforeSecond - handoffsAtPress;
+  // The new context's own log: its console lines are judged on their own (readiness lines before
+  // its Pay set aside under the same rule as any purchase) and are never matched against the old
+  // page's not-found rule.
+  const view = result.secondPage = { kind: "purchase", throttled: result.throttled, handoffRequests: 0, consoleErrors: [],
+    errors: result.errors, failedRequests: result.failedRequests, blockedRequests: result.blockedRequests };
+  let fresh = null;
+  try {
+    fresh = await io.openFresh(view);
+    // The challenge page, as the set-aside message tells the buyer; fresh storage excludes nothing,
+    // so only the server keeps the withdrawn offer from being served.
+    await io.navigate(fresh.page, new URL(`/app#/c/${challenge}`, base).href);
+    await fresh.page.getByRole("heading", { name: "Review and pay", exact: true }).waitFor();
+    await io.pressPay(fresh.page, view);
+    await io.verifyOpened(fresh.page);
+    // The offer this context actually bought: its one purchase record.
+    Object.assign(second, await fresh.page.evaluate(() => {
+      const recs = window.proofdesk.purchases.all(localStorage);
+      const rec = recs.length === 1 ? recs[0] : null;
+      return { records: recs.length, offerId: rec?.offer_id ?? null, challengeId: rec?.challenge_id ?? null,
+        paymentHash: rec?.payment_hash ?? null, state: rec?.state ?? null,
+        sends: performance.getEntriesByName("proofdesk-sendingPayment").length };
+    }));
+    second.bought = true;
+    second.reportOpened = true;
+    second.sameOffer = second.offerId === offerId;
+  } catch (error) {
+    second.error = clean(error.message.split("\n")[0]);
+  } finally {
+    second.claims = view.handoffRequests;
+    result.handoffRequests += view.handoffRequests;
+    await fresh?.close().catch(() => {});
+  }
+  // After the second purchase: the old invoice is still unpaid, the old offer still withdrawn, and
+  // the stock shows it.
+  try {
+    second.oldInvoiceAfter = (await io.json(base, `${offerPath}/invoice-status?fresh=1`)).status ?? "unknown";
+    second.oldOfferStatusAfter = await io.status(base, offerPath);
+    second.stockAfter = await stockOf();
+  } catch (error) {
+    second.error ??= `after the second purchase: ${clean(error.message.split("\n")[0])}`;
+  }
+  result.second = second;
+  // The old page after the new purchase: the record is still set aside and its hash was never
+  // sent again from this page (counts since its last load).
+  try {
+    result.recovery.after = await resumed.evaluate((id) => {
+      const rec = window.proofdesk.purchases.get(localStorage, id);
+      return { state: rec?.state ?? null, reason: rec?.reason ?? null, paymentHash: rec?.payment_hash ?? null,
+        resends: rec?.resends ?? 0, deadFlag: localStorage.getItem("proofdesk.channel-closed"),
+        sends: performance.getEntriesByName("proofdesk-sendingPayment").length,
+        resent: performance.getEntriesByName("proofdesk-resendingPayment").length };
+    }, offerId);
+  } catch (error) {
+    result.recovery.after = { error: clean(error.message.split("\n")[0]) };
+  }
+  return { serverUnpaid, second };
+}
+
+async function interrupted(page, open, close, result, base, openFresh) {
   await pressPay(page, result);
   // The app records paymentSent only after Fiber accepts the send or the
   // payment appears in a status lookup. The earlier sending mark is pre-RPC.
@@ -544,14 +811,36 @@ async function interrupted(page, open, close, result, base) {
   const resumed = await open();
   await resumed.addInitScript(() => {
     window.__gatePaymentMessages = [];
+    // Every hub check answer the page receives, on the page clock, recorded before the app reads it.
+    window.__gateHubAnswers = [];
+    const pageFetch = window.fetch;
+    window.fetch = async function (...args) {
+      const url = String(args[0] instanceof Request ? args[0].url : args[0]);
+      const hub = /\/api\/offers\/[^/]+\/hub-status\?/.test(url);
+      let res;
+      try {
+        res = await pageFetch.apply(this, args);
+      } catch (error) {
+        if (hub) window.__gateHubAnswers.push({ at: performance.now(), status: null });
+        throw error;
+      }
+      if (hub) {
+        const status = res.ok ? await res.clone().json().then((body) => body?.status ?? null, () => null) : null;
+        window.__gateHubAnswers.push({ at: performance.now(), status });
+      }
+      return res;
+    };
     const seen = new Set();
     new MutationObserver(() => {
-      // When the start-over first appears: page time, channel-ready time and the answers it rests on.
-      const exit = [...document.querySelectorAll("main .pay button")].find((b) => !b.hidden && b.textContent === "Start over with a fresh offer");
+      // When the start-over first appears: page time, channel-ready time, the answers it rests on
+      // and every hub answer received before it.
+      const exit = [...document.querySelectorAll("main .pay button")].find((b) => !b.hidden &&
+        (b.textContent === "Start over with a fresh offer" || b.textContent === "Set this payment aside"));
       if (exit && !window.__gateExitShown) {
         const verdict = window.proofdesk?.state?.exitVerdict?.get(location.hash.split("/").at(-1));
         window.__gateExitShown = { at: performance.now(), readyAt: window.__pdTimings?.channelReady ?? null,
-          verdict: verdict ? { verdict: verdict.verdict, hub: verdict.hub, payee: verdict.payee } : null };
+          verdict: verdict ? { verdict: verdict.verdict, hub: verdict.hub, payee: verdict.payee } : null,
+          hubAnswers: window.__gateHubAnswers.slice() };
       }
       for (const element of document.querySelectorAll("main .pay [role=status], main > .verdict")) {
         const words = element.textContent.trim();
@@ -583,7 +872,7 @@ async function interrupted(page, open, close, result, base) {
     window.__gatePress = { started: 0, done: 0 };
     document.addEventListener("click", (event) => {
       const text = event.target instanceof Element ? event.target.closest("button")?.textContent : null;
-      if (text !== "Start over with a fresh offer") return;
+      if (text !== "Start over with a fresh offer" && text !== "Set this payment aside") return;
       const id = location.hash.split("/").at(-1);
       window.__gatePress = { started: performance.now(), done: 0 };
       const timer = setInterval(() => {
@@ -598,7 +887,7 @@ async function interrupted(page, open, close, result, base) {
   const pay = resumed.getByRole("button", { name: payName });
   const resend = resumed.getByRole("button", { name: "Send the payment again", exact: true });
   const retry = resumed.getByRole("button", { name: /^(Check payment status|Try opening again)$/ });
-  const exit = resumed.getByRole("button", { name: "Start over with a fresh offer", exact: true });
+  const exit = resumed.getByRole("button", { name: /^(Start over with a fresh offer|Set this payment aside)$/ });
   const outcome = opened.or(terminal).or(pay);
   let resendPressed = false;
   let handoffsAtPress = null;
@@ -614,16 +903,7 @@ async function interrupted(page, open, close, result, base) {
       await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
     }
   };
-  const summarise = (press) => {
-    const own = freshAnswers.filter((a) => a.press === press);
-    const hubs = own.filter((a) => a.kind === "hub").map((a) => a.status);
-    const payees = own.filter((a) => a.kind === "payee").map((a) => a.status);
-    return {
-      hub: hubs.length >= 2 && hubs.every((h) => h === "idle") ? "idle" : hubs.find((h) => h !== "idle") ?? null,
-      payee: payees.find((p) => p !== "unpaid") ?? payees[0] ?? null,
-      hubs, payees,
-    };
-  };
+  const summarise = (press) => summarisePress(freshAnswers, press);
   // The reopened page's readiness lines end at the gate's first sight of its channel ready, or
   // at the first press if that comes earlier.
   const readinessEnds = (retried) => {
@@ -671,7 +951,8 @@ async function interrupted(page, open, close, result, base) {
         await Promise.all(freshAnswers.filter((a) => a.press === press.press).map((a) => a.answered));
         const after = await resumed.evaluate(({ id, before }) => {
           const rec = window.proofdesk?.purchases?.get(localStorage, id);
-          return { hash: location.hash, state: rec?.state ?? null, before };
+          return { hash: location.hash, state: rec?.state ?? null, before, reason: rec?.reason ?? null,
+            deadFlag: localStorage.getItem("proofdesk.channel-closed") };
         }, { id: offerId, before: beforeHash });
         const { hubs, payees } = summarise(press.press);
         if (after.hash !== beforeHash || after.state === "abandoned") press.outcome = "ready";
@@ -694,13 +975,25 @@ async function interrupted(page, open, close, result, base) {
   } finally {
     result.recovery = await resumed.evaluate(({ expectedHash, id }) => {
       const rec = window.proofdesk?.purchases.get(localStorage, id);
+      const dead = document.querySelector("main .pay .verdict.fail");
+      const payButton = [...document.querySelectorAll("main .pay button")].find((b) => /^Pay /.test(b.textContent));
       return {
         messages: window.__gatePaymentMessages,
         state: rec?.state ?? null, samePayment: rec?.payment_hash === expectedHash,
-        recordResends: rec?.resends ?? 0,
+        recordResends: rec?.resends ?? 0, reason: rec?.reason ?? null,
         exitShown: window.__gateExitShown ?? null,
         sends: performance.getEntriesByName("proofdesk-sendingPayment").length,
         resends: performance.getEntriesByName("proofdesk-resendingPayment").length,
+        deadFlag: localStorage.getItem("proofdesk.channel-closed"),
+        deadMessage: dead?.textContent ?? null,
+        copyLink: (() => {
+          const text = document.querySelector("main .pay .wrap-value")?.textContent ?? "";
+          return text.startsWith(location.origin) ? text.slice(location.origin.length) : text || null;
+        })(),
+        offerLinked: [...document.querySelectorAll("main .pay a, main .pay .wrap-value")]
+          .some((e) => (e.getAttribute("href") ?? e.textContent).includes(id) || /#\/o\//.test(e.getAttribute("href") ?? e.textContent)),
+        deadVisible: Boolean(dead && dead.getBoundingClientRect().width > 0 && dead.getBoundingClientRect().height > 0),
+        payOffered: Boolean(payButton && !payButton.disabled),
       };
     }, { expectedHash: paymentHash, id: offerId });
     result.recovery.messages = result.recovery.messages.map(clean);
@@ -717,7 +1010,10 @@ async function interrupted(page, open, close, result, base) {
   let freshOffer = false;
   let serverUnpaid = null;
   let fresh = null;
-  if (presses.length) {
+  let second = null;
+  const closedRow = presses.length > 0 && result.recovery.state === "abandoned" &&
+    (result.recovery.reason === "channel_closed" || result.recovery.reason === "channel_closed_empty");
+  if (presses.length && !closedRow) {
     const challenge = new URL(retryUrl).hash.split("/")[2];
     freshOffer = await waitUntil(async () => {
       try {
@@ -753,46 +1049,26 @@ async function interrupted(page, open, close, result, base) {
       }
       result.freshPurchase = fresh;
       if (fresh.bought) {
-        // The old invoice stays unpaid while the fresh offer's report is open. Poll it at the
-        // payee on a fixed 5 s schedule for 45 s and record what the node, channel and hub show
-        // at the end.
-        const poll = { checks: [], spanMs: 0 };
-        const pollStart = Date.now();
-        for (let target = 0; target <= oldInvoicePollMs; target += oldInvoiceEveryMs) {
-          const wait = pollStart + target - Date.now();
-          if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-          const at = Date.now() - pollStart;
-          let status;
-          try {
-            const body = await json(base, `/api/offers/${encodeURIComponent(offerId)}/invoice-status?fresh=1`);
-            status = body?.status ?? "unknown";
-          } catch (error) {
-            status = `error: ${clean(error.message)}`;
-          }
-          poll.checks.push({ at, status });
-        }
-        poll.spanMs = Date.now() - pollStart;
-        fresh.oldInvoicePoll = poll;
-        const endSample = await sampleInterruption(resumed, paymentHash, reopenedAt, offerId);
-        const endHub = buyerChannel
-          ? await json(base, `/api/offers/${encodeURIComponent(offerId)}/hub-status?channel=${encodeURIComponent(buyerChannel)}&fresh=1`)
-            .then((body) => body?.status ?? "unknown", (error) => `unread: ${clean(error.message)}`)
-          : "no channel";
-        log.oldInvoice = { checks: poll.checks, spanMs: poll.spanMs,
-          payment: endSample.payment?.status ?? endSample.payment?.error ?? "unread",
-          offeredTlc: Array.isArray(endSample.channels) ? endSample.channels.map((c) => c.offered).join(",") || "none"
-            : typeof endSample.channels === "string" ? endSample.channels : "unread",
-          hub: endHub };
+        // The old invoice stays unpaid while the fresh offer's report is open.
+        const polled = await pollOldInvoice(base, offerId, buyerChannel, resumed, paymentHash, reopenedAt);
+        fresh.oldInvoicePoll = polled.poll;
+        log.oldInvoice = polled.log;
       }
     }
     serverUnpaid = (await json(base, `/api/offers/${encodeURIComponent(offerId)}/invoice-status?fresh=1`)).status === "unpaid";
+  } else if (closedRow) {
+    ({ serverUnpaid, second } = await closedChannelRow(
+      { resumed, base, result, offerId, paymentHash, buyerChannel, reopenedAt, log, handoffsAtPress },
+      { json, status: httpStatus, pollOldInvoice, inventory, navigate, pressPay, verifyOpened, openFresh }));
   } else if (!(await opened.isVisible()) && buyerChannel) {
     // Whether the hub saw anything of a payment still stuck at the end, for the report.
     result.hubAtEnd = await json(base, `/api/offers/${encodeURIComponent(offerId)}/hub-status?channel=${encodeURIComponent(buyerChannel)}&fresh=1`)
       .then((body) => body.status, (error) => `unread: ${clean(error.message)}`);
   }
   // Claims after the start-over press, and the fresh purchase when there was one, are counted here.
-  result.recovery.handoffsAfterExit = handoffsAtPress == null ? 0 : result.handoffRequests - handoffsAtPress;
+  if (result.recovery.handoffsAfterExit == null) {
+    result.recovery.handoffsAfterExit = handoffsAtPress == null ? 0 : result.handoffRequests - handoffsAtPress;
+  }
   const buyable = result.recovery.state === null && await waitUntil(async () => {
     try {
       return await pay.isVisible() && await pay.isEnabled() && await pay.getAttribute("aria-disabled") !== "true";
@@ -812,7 +1088,8 @@ async function interrupted(page, open, close, result, base) {
     }
   }, paymentHash);
   return judgeRecovery({ ...result.recovery, opened: await opened.isVisible(), failVerdict: await terminal.isVisible(),
-    buyable, notFound, freshOffer, serverUnpaid, fresh, last: log.samples.at(-1) });
+    buyable, notFound, freshOffer, serverUnpaid, fresh, second, offerId, oldHash: paymentHash, last: log.samples.at(-1),
+    challenge: result.challenge, stockBefore: result.before?.offers.find(({ id }) => id === result.challenge) ?? null });
 }
 
 function contextOptions(result) {
@@ -834,20 +1111,33 @@ async function runSession(browser, base, result, ckbRpc, fixture, profile) {
     await context.close();
     context = null;
   };
+  // A second browser context with fresh storage, for the closed-channel row's new purchase. Its
+  // page reports into its own log (view).
+  const openFresh = async (view) => {
+    const fresh = await browser.newContext(contextOptions(result));
+    try {
+      return { page: await setupPage(fresh, base, view, ckbRpc, fixture), close: () => fresh.close() };
+    } catch (error) {
+      await fresh.close().catch(() => {});
+      throw error;
+    }
+  };
   try {
     if (result.kind !== "read") {
       result.before = await inventory(base);
-      const neededOffers = result.kind === "interrupted" ? 2 : 1;
-      assert.ok(result.before.poolAvailable > 0 && result.before.offersOpen >= neededOffers,
-        result.kind === "interrupted" && result.before.offersOpen < neededOffers
-          ? "purchase inventory exhausted: an interrupted run needs two open stock offers"
-          : "purchase inventory exhausted");
+      if (result.kind === "interrupted") {
+        assert.ok(result.before.poolAvailable >= 2 && featuredStock(result.before)?.open >= 2,
+          "purchase inventory exhausted: an interrupted run needs two ready channels and two open offers on the challenge it interrupts");
+      } else {
+        assert.ok(result.before.poolAvailable > 0 && result.before.offersOpen >= 1, "purchase inventory exhausted");
+      }
     }
     const page = await open();
     if (result.kind === "read") await readJourney(page, base, result);
     else {
       await openOffer(page, base, result);
-      if (result.kind === "interrupted") result.verdict = await interrupted(page, open, close, result, base);
+      if (result.kind === "interrupted") assert.equal(result.challenge, featuredStock(result.before).id, "the catalogue featured another challenge than the pre-check read");
+      if (result.kind === "interrupted") result.verdict = await interrupted(page, open, close, result, base, openFresh);
       else {
         await pressPay(page, result);
         await verifyOpened(page);
@@ -864,19 +1154,25 @@ async function runSession(browser, base, result, ckbRpc, fixture, profile) {
     if (result.before) {
       try {
         result.after = await inventory(base);
-        // The interrupted attempt and its fresh offer share one channel, so the row makes one
-        // pool claim, before any start-over press or after it.
+        // The idle start-over pays the fresh offer over the old buyer channel, so the row
+        // claims one pool channel. The closed-channel path buys a different offer in a fresh
+        // browser context, which claims a second pool channel; its old offer is withdrawn, so
+        // one more offer stops being open than was paid.
         const claims = result.before.poolAvailable - result.after.poolAvailable;
-        assert.equal(claims, 1, `expected exactly one pool claim (saw ${claims})`);
+        const expectedClaims = result.kind === "interrupted" && result.verdict === closedReleased ? 2 : 1;
+        assert.equal(claims, expectedClaims, expectedClaims === 2
+          ? `expected exactly two pool claims, one per browser, for the closed-channel row (saw ${claims})`
+          : `expected exactly one pool claim (saw ${claims})`);
         const paid = result.after.offersPaid - result.before.offersPaid;
         const open = result.before.offersOpen - result.after.offersOpen;
+        const withdrawn = result.verdict === closedReleased ? 1 : 0;
         if (result.kind === "interrupted") {
-          assert.ok(paid >= 0 && paid <= 1 && open === paid, "unexpected stock inventory delta during interruption");
+          assert.ok(paid >= 0 && paid <= 1 && open === paid + withdrawn, "unexpected stock inventory delta during interruption");
         }
         const expected = result.verdict ? paidBy[result.verdict] : 1;
         if ((result.verdict || !failed(result)) && expected != null) {
           assert.equal(paid, expected, "stock paid-count delta");
-          assert.equal(open, expected, "stock open-count delta");
+          assert.equal(open, expected + withdrawn, "stock open-count delta");
         }
       } catch (error) {
         result.errors.push(clean(error.message));
@@ -887,6 +1183,8 @@ async function runSession(browser, base, result, ckbRpc, fixture, profile) {
     result.consoleErrors = result.consoleErrors.map(clean);
     if (result.readinessLogs) result.readinessLogs = result.readinessLogs.map(clean);
     if (result.reopenReadinessLogs) result.reopenReadinessLogs = result.reopenReadinessLogs.map(clean);
+    if (result.otherOfferReadinessLogs) result.otherOfferReadinessLogs = result.otherOfferReadinessLogs.map(clean);
+    if (result.secondReadinessLogs) result.secondReadinessLogs = result.secondReadinessLogs.map(clean);
     if (result.notFoundLogs) result.notFoundLogs = result.notFoundLogs.map(clean);
     delete result.paymentHash;
     if (result.consoleErrors.length) result.errors.push("browser console errors");
@@ -944,6 +1242,13 @@ function reportText(report) {
     if (result.reopenReadinessLogs?.length) {
       lines.push(`  ${label}: ${result.reopenReadinessLogs.length} Fiber log line(s) from the reopened page's readiness dry runs retried before its channel was ready, not counted`);
     }
+    if (result.otherOfferReadinessLogs?.length) {
+      lines.push(`  ${label}: ${result.otherOfferReadinessLogs.length} Fiber log line(s) from the closed-channel page's readiness dry runs retried while it showed another offer, not counted`);
+    }
+    if (result.secondReadinessLogs?.length) {
+      lines.push(`  ${label}: ${result.secondReadinessLogs.length} Fiber log line(s) from the new browser's readiness dry runs retried before its Pay, not counted`);
+    }
+    if (result.recovery?.otherOffer?.skipped) lines.push(`  ${label}: note: ${result.recovery.otherOffer.skipped}`);
     if (result.notFoundLogs?.length) {
       lines.push(`  ${label}: ${result.notFoundLogs.length} Fiber log line(s) for missing payment lookups after reopen, not counted`);
     }
@@ -1033,11 +1338,15 @@ export async function runSpendStage(report, config, run) {
   assert.ok(report.read.length === report.readTarget && !report.read.some(failed),
     "incomplete or failed read stage, spending blocked");
   assert.equal(config.researcherOnline, true, "researcher is offline");
-  // Each attempt uses one ready channel. An interrupted attempt also needs a second open stock
-  // offer to buy after the first is set aside.
-  const neededOffers = attempts + (report.interruptionTarget ? 1 : 0);
-  assert.ok(report.afterRead.poolAvailable >= attempts && report.afterRead.offersOpen >= neededOffers,
-    "insufficient stock offers or channels for the selected stage");
+  // Each attempt uses one ready channel and one open stock offer. The interrupted row also
+  // needs a second channel in the fresh browser context and, when the hub closes the channel,
+  // a second open offer on the same challenge, since the first one is withdrawn.
+  const needed = attempts + (report.interruptionTarget ? 1 : 0);
+  assert.ok(report.afterRead.poolAvailable >= needed && report.afterRead.offersOpen >= needed &&
+    (!report.interruptionTarget || featuredStock(report.afterRead)?.open >= 2),
+    report.interruptionTarget
+      ? "insufficient stock offers or channels for the interrupted row: it needs two ready channels and two open offers on the challenge it interrupts"
+      : "insufficient stock offers or channels for the selected stage");
   if (report.interruptionTarget) {
     report.interruption = row("interrupted", 1, true, true);
     await run(report.interruption);

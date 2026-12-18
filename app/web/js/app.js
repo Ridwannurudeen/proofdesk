@@ -21,6 +21,7 @@ const HUB_IDLE_SPAN_MS = 3000;
 const CHANNEL_POLL_MS = 500;
 const CHANNEL_POLL_FOR_MS = 10000;
 const CLAIM_ITEM = "proofdesk.channel-claim";
+const CHANNEL_CLOSED_ITEM = "proofdesk.channel-closed";
 let sessionReady;
 let nodeModule;
 let timings = window.__pdTimings = {};
@@ -44,7 +45,7 @@ const state = {
   resending: new Set(), // a resend press is being checked or sent
   resent: new Set(), // sent again in this page session; never offered again until reload
   hubStatus: new Map(), // offer id -> { status, channel, at } cached between 5 s follow() polls
-  hubIdleRun: new Map(), // offer id -> { channel, first, last }: separate hub answers, all idle
+  hubIdleRun: new Map(), // offer id -> { channel, kind, first, last }: separate hub answers, all the same kind
   exit: new Set(), // stuck payments that exitCheck() found safe to set aside for a fresh offer
   exitVerdict: new Map(), // offer id -> latest exitCheck() answer for UI wording
   abandoning: new Set(), // a start-over press is being checked
@@ -178,14 +179,17 @@ function trustedPress(event, button) {
   return event?.isTrusted && event.currentTarget === button && button.isConnected && !button.disabled;
 }
 
+const channelClosed = () => store.getItem(CHANNEL_CLOSED_ITEM) === "1";
+
 function maySetUp(ctx, token) {
   return liveOffer(ctx, token) && ctx.variant === "genuine" && ctx.passed &&
     !ctx.paying && !ctx.payRefused && state.scratch && !state.funding &&
-    !purchases.all(store).length && !routeReason(ctx.route, BigInt(String(ctx.challenge.price_shannons)));
+    !purchases.all(store).length && !routeReason(ctx.route, BigInt(String(ctx.challenge.price_shannons))) &&
+    !channelClosed();
 }
 
 async function setupForOffer(ctx, token, event) {
-  if (!trustedPress(event, ctx.setupButton) || !maySetUp(ctx, token)) return;
+  if (!trustedPress(event, ctx.setupButton) || !maySetUp(ctx, token) || channelClosed()) return;
   ctx.channelError = null;
   const funding = prepareChannel(timings);
   ctx.repaint();
@@ -854,6 +858,14 @@ function payControls(ctx, rec, token) {
       onclick: event => pay(ctx, token, event) }, `Pay ${ckb(price)} & open`);
     ctx.paymentButtons = el("div", { class: "buttons payment-buttons" }, ctx.setupButton, ctx.payButton);
   }
+  // A closed channel disables paying and setup only on an offer with no purchase record in this
+  // browser; a purchase in flight or settled keeps its own controls and report.
+  if (!rec && channelClosed()) {
+    ctx.setupButton.hidden = true;
+    ctx.setupButton.disabled = true;
+    ctx.payButton.disabled = true;
+    return { controls: ctx.paymentButtons, words: channelClosedWords(), fallback: null };
+  }
   if (showActions) {
     ctx.setupButton.hidden = !ctx.passed || Boolean(rec) || ctx.paying || !state.scratch || hasPurchase || Boolean(routeProblem);
     ctx.setupButton.disabled = ctx.setupButton.hidden || !maySetUp(ctx, token);
@@ -864,12 +876,34 @@ function payControls(ctx, rec, token) {
   return { controls: sentControls ?? (showActions ? ctx.paymentButtons : null), words: reason ?? "Your channel is ready. Pay sends one payment. Keep this browser's record to avoid resending.", fallback };
 }
 
+const NEW_CHANNEL_WORDS = "close every private window and then open it in a new private window. That gets a new payment channel and a fresh offer.";
+const CLOSED_CHANNEL_WORDS = "The Proofdesk hub closed your payment channel after the connection dropped. The payee has not received your payment.";
+function channelClosedWords() {
+  return `This browser's payment channel was closed by the Proofdesk hub, so this browser cannot pay for offers. To buy a report, open this page in another browser profile, or ${NEW_CHANNEL_WORDS}`;
+}
+
+// After a closed-channel set-aside. "channel_closed": the hub's closed channel holds this
+// offer's payment, so the server withdrew the offer (that payment hash must never be paid
+// again). "channel_closed_empty": the hub's list showed no pending payment on the closed
+// channel, so nothing was withdrawn.
+function setAsideClosedWords(rec) {
+  const held = rec.reason === "channel_closed"
+    ? "This offer has been withdrawn so nobody can pay it again by mistake."
+    : "The hub's list shows no pending payment on the closed channel, so this offer was not withdrawn.";
+  return `${CLOSED_CHANNEL_WORDS} ${held} To buy a report, open the challenge link below in another browser profile, or ${NEW_CHANNEL_WORDS} Any test CKB left on the closed channel is settled on chain by the network.`;
+}
+
 function sentWords(rec) {
   const id = rec.offer_id;
   if (state.resending.has(id)) return "Sending the same payment again through your channel.";
   if (state.resend.has(id)) return "Your node has no record of this payment. Your node's channel shows no money moved and nothing in flight, and the payee confirms this invoice is unpaid. You can send the same payment again, with the same invoice and payment hash.";
   if (state.abandoning.has(id)) return "Asking the Proofdesk hub and the payee once more before starting over. Nothing is sent.";
-  if (state.exit.has(id)) return `Your node still shows this payment as stuck, but the Proofdesk hub sees nothing in flight on your channel and the payee confirms this invoice is unpaid, so the payment has not arrived. You can start over with a fresh offer. Nothing is sent when you do. The stuck attempt stays in this browser: if it ever completed later, you would have paid for two offers (about ${shannonsToCkb(rec.buyer_channel?.amount ?? 0)} test CKB each).`;
+  if (state.exit.has(id)) {
+    if (state.exitVerdict.get(id)?.hub === "closed") {
+      return `${CLOSED_CHANNEL_WORDS} You can set this payment aside. Nothing is sent again.`;
+    }
+    return `Your node still shows this payment as stuck, but the Proofdesk hub sees nothing in flight on your channel and the payee confirms this invoice is unpaid, so the payment has not arrived. You can start over with a fresh offer. Nothing is sent when you do. The stuck attempt stays in this browser: if it ever completed later, you would have paid for two offers (about ${shannonsToCkb(rec.buyer_channel?.amount ?? 0)} test CKB each).`;
+  }
   if (state.scratch) return "This browser has a sent payment but not the payment node that sent it, so it cannot check the payment here. Nothing is sent again.";
   if (state.nodeError) return `Your payment node could not start (${state.nodeError}), so this payment cannot be checked. Nothing is sent again.`;
   if (!state.polling.has(id)) return "Checking this payment. Starting your payment node…";
@@ -878,12 +912,15 @@ function sentWords(rec) {
   const verdict = state.resendVerdict.get(id);
   if (last?.seen === "missing") {
     if (verdict === "unconfirmed") return `${again}Your node has no record of this payment, but the payment status could not be confirmed as unpaid. Nothing is sent again and this offer stays pending.`;
+    if (verdict === "off-sale") return `${again}Your node has no record of this payment, but Proofdesk has taken this offer off sale (a payment to it may be in flight through the Proofdesk hub), so it will not be sent again.`;
     if (verdict === "capped" || (rec.resends ?? 0) >= 1) return `${again}This payment has already been sent again once, so it will not be sent again.`;
     if (verdict === "no-fee-cap") return `${again}This saved payment has no recorded fee cap, so it will not be sent again.`;
   }
   const exit = state.exitVerdict.get(id);
-  if (exit?.verdict === "confirming") return `${again}Your node still shows this payment as stuck. The Proofdesk hub sees nothing in flight on your channel; asking it again a few seconds apart before you can start over. Nothing is sent again.`;
-  if (exit?.verdict === "unconfirmed") {
+  // A closed hub answer that is not yet confirmed (one answer, or a payee that is not unpaid)
+  // keeps the neutral waiting words below: nothing is said to be unpaid until it is confirmed.
+  if (exit?.verdict === "confirming" && exit.hub !== "closed") return `${again}Your node still shows this payment as stuck. The Proofdesk hub sees nothing in flight on your channel; asking it again a few seconds apart before you can start over. Nothing is sent again.`;
+  if (exit?.verdict === "unconfirmed" && exit.hub !== "closed") {
     const why = exit.hub !== "idle"
       ? exit.hub === "busy" ? "the Proofdesk hub still sees a payment in flight on your channel" : "the Proofdesk hub could not confirm that nothing is in flight on your channel"
       : exit.payee === "paid" ? "the payee reports this invoice as paid" : "the payee could not confirm this invoice is unpaid";
@@ -909,6 +946,7 @@ function sentButtons(ctx, rec, token) {
     ctx.sentButtons = el("div", { class: "buttons payment-buttons" }, ctx.resendButton, ctx.exitButton, ctx.recheckButton);
   }
   const id = rec.offer_id;
+  ctx.exitButton.textContent = state.exitVerdict.get(id)?.hub === "closed" ? "Set this payment aside" : "Start over with a fresh offer";
   const busy = state.resending.has(id) || state.abandoning.has(id);
   const capped = (rec.resends ?? 0) >= 1;
   ctx.resendButton.hidden = busy || capped || !state.resend.has(id);
@@ -922,6 +960,13 @@ function sentButtons(ctx, rec, token) {
 }
 
 function progressView(ctx, rec) {
+  if (rec.state === "abandoned" && (rec.reason === "channel_closed" || rec.reason === "channel_closed_empty")) {
+    const url = `${location.origin}${location.pathname}#/c/${encodeURIComponent(ctx.challengeId)}`;
+    return [
+      el("p", { class: "verdict fail", role: "status" }, badge("fail", "Channel closed"), " ", setAsideClosedWords(rec)),
+      el("p", { class: "small muted" }, "Challenge link to copy: ", el("span", { class: "mono wrap-value" }, url)),
+    ];
+  }
   const words = {
     paid: ["ok", `Your node reported a successful payment. ${rec.opening_error} Keep this purchase to check its status. While this record remains, checking status does not resend payment.`],
     failed: ["fail", `The purchase could not be completed. ${rec.error ?? "Reason unknown"}. This offer stays closed in this browser.`],
@@ -1017,7 +1062,9 @@ async function payeeInvoiceStatus(offerId, { fresh = false } = {}) {
     const suffix = fresh ? "?fresh=1" : "";
     const body = await getJson(`/api/offers/${encodeURIComponent(offerId)}/invoice-status${suffix}`, { signal: ac.signal });
     const status = body?.status === "unpaid" || body?.status === "paid" || body?.status === "unknown" ? body.status : "unknown";
-    state.payeeStatus.set(offerId, { status, at: performance.now() });
+    // Off sale: the server withdrew this offer, or holds it while a payment to it is in flight.
+    const offSale = body?.withdrawn === true || body?.held === true;
+    state.payeeStatus.set(offerId, { status, offSale, at: performance.now() });
     return status;
   } catch {
     const status = "unknown";
@@ -1032,8 +1079,9 @@ async function payeeInvoiceStatus(offerId, { fresh = false } = {}) {
 // this page's node reconnected its channel, that one channel to the hub is the channel it was
 // paid from, shows nothing in flight (no offered/received TLC balance and empty pending_tlcs)
 // and still has the balance saved before paying, the invoice matches, and the server's
-// payee-side check confirms "unpaid". Returns { verdict: "ready" | "expired" | "unconfirmed"
-// | "capped" | "no-fee-cap", fields }, or null when the local channel check fails.
+// payee-side check confirms "unpaid", and the server has not taken the offer off sale. Returns
+// { verdict: "ready" | "expired" | "unconfirmed" | "off-sale" | "capped" | "no-fee-cap", fields },
+// or null when the local channel check fails.
 async function resendCheck(rec, { fresh = false } = {}) {
   const node = state.node;
   const before = rpcQuantity(rec.buyer_channel?.balance);
@@ -1054,6 +1102,7 @@ async function resendCheck(rec, { fresh = false } = {}) {
   if (node !== state.node || state.funding || !state.usable) return null;
   if (payee !== "unpaid") return { verdict: "unconfirmed", payee, fields };
   if (expired) return { verdict: "expired", fields };
+  if (state.payeeStatus.get(rec.offer_id)?.offSale) return { verdict: "off-sale", fields };
   if ((rec.resends ?? 0) >= 1) return { verdict: "capped", fields };
   if (rpcQuantity(rec.feeCap) == null) return { verdict: "no-fee-cap", fields };
   return { verdict: "ready", fields };
@@ -1142,7 +1191,9 @@ async function recheckPayment(ctx, token, event) {
 }
 
 // The server's read of the hub's own channel list for the buyer channel: "idle" (that channel is
-// ready with nothing in flight), "busy", or "unknown". Cached like payeeInvoiceStatus().
+// ready with nothing in flight), "closed" (that channel is Closed holding only this offer's
+// payment as AnnounceWaitAck pending TLCs, or nothing and zero balances), "busy", or "unknown".
+// Cached like payeeInvoiceStatus(), with the server's `withdrawn` flag for this offer.
 async function hubChannelStatus(offerId, channelId, { fresh = false } = {}) {
   const cached = !fresh ? state.hubStatus.get(offerId) : null;
   const ttl = cached?.status === "unknown" ? PAYEE_STATUS_ERROR_POLL_MS : PAYEE_STATUS_POLL_MS;
@@ -1150,31 +1201,33 @@ async function hubChannelStatus(offerId, channelId, { fresh = false } = {}) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), PAYEE_STATUS_TIMEOUT_MS);
   let status = "unknown";
+  let withdrawn = false;
   try {
     const body = await getJson(`/api/offers/${encodeURIComponent(offerId)}/hub-status?channel=${encodeURIComponent(channelId)}${fresh ? "&fresh=1" : ""}`, { signal: ac.signal });
-    if (body?.status === "idle" || body?.status === "busy") status = body.status;
+    if (body?.status === "idle" || body?.status === "closed" || body?.status === "busy") status = body.status;
+    withdrawn = body?.withdrawn === true;
   } catch {
     status = "unknown";
   } finally {
     clearTimeout(timer);
   }
   const at = performance.now();
-  state.hubStatus.set(offerId, { status, channel: channelId, at });
-  // Consecutive idle answers from separate requests; anything else starts the run again.
+  state.hubStatus.set(offerId, { status, channel: channelId, at, withdrawn });
+  // Consecutive answers of the same kind from separate requests; anything else starts the run again.
   const run = state.hubIdleRun.get(offerId);
-  if (status === "idle" && run?.channel === channelId) run.last = at;
-  else if (status === "idle") state.hubIdleRun.set(offerId, { channel: channelId, first: at, last: at });
+  if ((status === "idle" || status === "closed") && run?.channel === channelId && run.kind === status) run.last = at;
+  else if (status === "idle" || status === "closed") state.hubIdleRun.set(offerId, { channel: channelId, kind: status, first: at, last: at });
   else state.hubIdleRun.delete(offerId);
   return status;
 }
 
-// Whether a sent payment stuck in this browser's node may be set aside for a fresh offer. Only
+// Whether a sent payment stuck in this browser's node may be set aside. Only
 // when no resend was used, the funded node is connected, its one hub channel is the saved one,
 // ready, with the balance saved before paying and an offered TLC balance (the wedge: this node
 // offers a TLC), and the node has the payment as Created or Inflight or has no record of it.
-// Then the server's hub check must answer "idle" on separate requests at least 3 s apart, and its
-// payee check "unpaid". Returns { verdict: "ready" | "confirming" | "unconfirmed", hub, payee },
-// or null when a local check fails.
+// Then the server's hub check must answer "idle" or "closed" on separate requests of that same
+// kind at least 3 s apart, and its payee check "unpaid". Returns { verdict: "ready" | "confirming"
+// | "unconfirmed", hub, payee }, or null when a local check fails.
 async function exitCheck(rec, p, { fresh = false } = {}) {
   const fail = () => {
     state.hubIdleRun.delete(rec.offer_id);
@@ -1195,20 +1248,23 @@ async function exitCheck(rec, p, { fresh = false } = {}) {
       rpcQuantity(c.local_balance) !== before) return fail();
   if (!(rpcQuantity(c.offered_tlc_balance) > 0n)) return fail();
   const hub = await hubChannelStatus(rec.offer_id, channelId, { fresh });
-  const payee = hub === "idle" ? await payeeInvoiceStatus(rec.offer_id, { fresh }) : null;
+  const quiet = hub === "idle" || hub === "closed";
+  const payee = quiet ? await payeeInvoiceStatus(rec.offer_id, { fresh }) : null;
   if (node !== state.node || state.funding || !state.usable) return fail();
   const run = state.hubIdleRun.get(rec.offer_id);
-  if (hub === "idle" && (!run || run.channel !== channelId || !Number.isFinite(run.first) ||
+  if (quiet && (!run || run.channel !== channelId || run.kind !== hub || !Number.isFinite(run.first) ||
       !Number.isFinite(run.last) || run.last < run.first)) state.hubIdleRun.delete(rec.offer_id);
-  const steady = hub === "idle" && run?.channel === channelId && run.last - run.first >= HUB_IDLE_SPAN_MS;
-  return { verdict: hub !== "idle" || payee !== "unpaid" ? "unconfirmed" : steady ? "ready" : "confirming", hub, payee };
+  const steady = quiet && run?.channel === channelId && run.kind === hub && run.last - run.first >= HUB_IDLE_SPAN_MS;
+  return { verdict: !quiet || payee !== "unpaid" ? "unconfirmed" : steady ? "ready" : "confirming", hub, payee };
 }
 
-// One trusted press sets a stuck payment aside and opens a fresh offer; nothing is sent. The
-// marker is set before the first await. At the press the node is asked again, then exitCheck()
-// reads the channel and asks the hub and the payee fresh, and the hub is asked fresh once more
-// after the payee. Only synchronous checks and the "abandoned" record write run after the last
-// answer, before anything else happens.
+// One trusted press sets a stuck payment aside; nothing is sent. The marker is set before the
+// first await. At the press the node is asked again, then exitCheck() reads the channel and asks
+// the hub and the payee fresh, and the hub is asked fresh once more after the payee; that second
+// answer must be the same kind (idle or closed). Only synchronous checks and the "abandoned"
+// record write run after the last answer, before anything else happens. An idle hub then opens a
+// fresh offer; a closed hub stays on this offer, marks the browser's channel closed and shows the
+// dead-channel message.
 async function startOver(ctx, token, event) {
   const id = ctx.offer.offer_id;
   if (!trustedPress(event, ctx.exitButton) || !liveOffer(ctx, token) || state.abandoning.has(id) ||
@@ -1220,6 +1276,7 @@ async function startOver(ctx, token, event) {
   const revision = state.channelRevision;
   const unchanged = () => node === state.node && revision === state.channelRevision && liveOffer(ctx, token);
   let done = null;
+  let closedKind = false;
   try {
     const rec = purchases.get(store, id);
     if (rec?.state !== "sent" || (rec.resends ?? 0) !== 0) return;
@@ -1229,7 +1286,7 @@ async function startOver(ctx, token, event) {
     let check = await exitCheck(rec, p, { fresh: true });
     if (check?.verdict === "ready" && unchanged()) {
       const hub = await hubChannelStatus(id, rec.buyer_channel.id, { fresh: true });
-      if (hub !== "idle") check = { ...check, verdict: "unconfirmed", hub };
+      if (hub !== check.hub) check = { ...check, verdict: "unconfirmed", hub };
     }
     if (check?.verdict === "ready") {
       // After the second hub answer, the node's payment and channel must still show the same
@@ -1254,7 +1311,10 @@ async function startOver(ctx, token, event) {
     const now = purchases.get(store, id);
     if (check?.verdict !== "ready" || !unchanged() || now?.state !== "sent" || (now.resends ?? 0) !== 0 ||
         state.resending.has(id) || state.resent.has(id)) return;
-    done = purchases.abandon(store, id);
+    closedKind = check.hub === "closed";
+    const withdrawn = state.hubStatus.get(id)?.withdrawn === true;
+    done = purchases.abandon(store, id, closedKind ? (withdrawn ? "channel_closed" : "channel_closed_empty") : null);
+    if (done && closedKind) store.setItem(CHANNEL_CLOSED_ITEM, "1");
   } finally {
     state.abandoning.delete(id);
     if (!done && liveOffer(ctx, token)) ctx.repaint();
@@ -1262,6 +1322,10 @@ async function startOver(ctx, token, event) {
   if (!done) return;
   mark("paymentAbandoned");
   state.exitVerdict.delete(id);
+  if (closedKind) {
+    if (liveOffer(ctx, token)) ctx.repaint();
+    return;
+  }
   state.abandonNotice = { challengeId: ctx.challengeId, price: String(ctx.challenge.price_shannons) };
   if (liveOffer(ctx, token)) go(`#/c/${encodeURIComponent(ctx.challengeId)}`);
 }
@@ -1385,7 +1449,7 @@ async function recheck(ctx) {
 
 async function pay(ctx, token, event) {
   if (!trustedPress(event, ctx.payButton) || !liveOffer(ctx, token) || ctx.paying ||
-      ctx.payRefused || ctx.variant !== "genuine" || !ctx.passed ||
+      ctx.payRefused || ctx.variant !== "genuine" || !ctx.passed || channelClosed() ||
       purchases.get(store, ctx.offer.offer_id) || purchases.blocking(store, ctx.challengeId)) return;
   const price = BigInt(String(ctx.challenge.price_shannons));
   if (routeReason(ctx.route, price) || !readyToPay(price)) {

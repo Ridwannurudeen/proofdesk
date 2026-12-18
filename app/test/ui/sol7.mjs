@@ -101,7 +101,7 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
           localStorage.removeItem("fixture.settled-balance");
         }
         const pending = localStorage.getItem("fixture.pending-tlcs");
-        const one = (id) => ({ channel_id: id, state: { state_name: "ChannelReady" }, enabled: true, local_balance: localStorage.getItem("fixture.balance") ?? "1000000000",
+        const one = (id) => ({ channel_id: id, state: { state_name: localStorage.getItem("fixture.state") ?? "ChannelReady" }, enabled: true, local_balance: localStorage.getItem("fixture.balance") ?? "1000000000",
           offered_tlc_balance: localStorage.getItem("fixture.offered") ?? "0x0", received_tlc_balance: "0x0",
           ...(pending ? { pending_tlcs: JSON.parse(pending) } : {}) });
         if (!this.funded) return [];
@@ -238,6 +238,8 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
         const next = typeof stats.payeeStatus === "function" ? stats.payeeStatus(stats.invoiceStatusCalls) : stats.payeeStatus;
         if (next === "abort") return route.abort("failed");
         if (next === "http500") return json({ error: "server error" }, 500);
+        // "withdrawn" and "held": the payee reports unpaid, but the server has the offer off sale.
+        if (next === "withdrawn" || next === "held") return json({ status: "unpaid", withdrawn: next === "withdrawn", held: next === "held" });
         return json({ status: next });
       }
       if (c === "hub-status") {
@@ -247,9 +249,12 @@ async function fixture(t, { count = 3, empty = false, badOpening = false, immedi
           const next = typeof stats.hubStatus === "function" ? await stats.hubStatus(stats.hubStatusCalls, url.searchParams.get("fresh") === "1") : stats.hubStatus;
           if (next === "abort") return route.abort("failed");
           if (next === "http500") return json({ error: "server error" }, 500);
-          return json({ status: next });
+          // The real server withdraws an offer whose hash the closed channel holds; hubWithdrawn
+          // false plays a closed channel listing no pending payment.
+          return json({ status: next, withdrawn: next === "closed" && stats.hubWithdrawn !== false });
         })();
       }
+      if (stats.retired?.has(b)) return json({ error: "this offer has been withdrawn: a payment to it is held on a payment channel the Proofdesk hub closed, so it must not be paid again. Open the challenge for a fresh offer." }, 410);
       return json(offers[b]);
     }
     return json({ error: "unconfigured fixture" }, 404);
@@ -1249,6 +1254,40 @@ for (const status of ["paid", "unknown", "http500", "abort"]) {
   });
 }
 
+for (const flag of ["withdrawn", "held"]) {
+  test(`Interrupted payment: an unpaid invoice the server reports ${flag} is never sent again`, async (t) => {
+    const { page } = await resumeSent(t, { payeeStatus: flag });
+    await settledOn(page, "missing");
+    await page.waitForFunction((id) => window.proofdesk.state.resendVerdict.get(id) === "off-sale", resumedOffer);
+    assert.equal(await resendButton(page).count(), 0);
+    assert.match(await progressText(page), /taken this offer off sale .* so it will not be sent again/);
+    assert.equal(await sentCount(page), 0);
+    assert.equal((await resumedRecord(page)).state, "sent");
+  });
+
+  test(`Interrupted payment: an expired invoice the server reports ${flag} is still released for a fresh offer`, async (t) => {
+    const { page } = await resumeSent(t, { payeeStatus: flag, items: { "fixture.invoice-age": String(3600000 - 60000) } });
+    await page.locator(".pay .verdict.fail").filter({ hasText: /invoice has expired or is about to, so it cannot be sent again/ }).waitFor();
+    assert.equal(await resendButton(page).count(), 0);
+    assert.equal(await sentCount(page), 0);
+    assert.equal((await resumedRecord(page)).state, "failed");
+    assert.equal(await page.evaluate(() => window.proofdesk.purchases.blocking(localStorage, "chrono-1705")), null);
+  });
+
+  test(`Interrupted payment: a press-time ${flag} answer sends nothing`, async (t) => {
+    const { page, stats } = await resumeSent(t, { payeeStatus: "unpaid" });
+    await resendButton(page).waitFor();
+    const callsBefore = stats.invoiceStatusCalls;
+    stats.payeeStatus = () => (stats.invoiceStatusCalls > callsBefore ? flag : "unpaid");
+    await resendButton(page).click();
+    await page.waitForFunction((id) => !window.proofdesk.state.resending.has(id), resumedOffer);
+    assert.equal(await sentCount(page), 0);
+    const rec = await resumedRecord(page);
+    assert.equal(rec.state, "sent");
+    assert.equal(rec.resends, undefined);
+  });
+}
+
 test("Interrupted payment: refused resend releases only when payee confirms unpaid", async (t) => {
   for (const [status, wantState] of [["paid", "sent"], ["unknown", "sent"], ["unpaid", "failed"]]) {
     const { page, stats } = await resumeSent(t, { items: { "fixture.fail-send": "1" }, payeeStatus: "unpaid" });
@@ -1343,10 +1382,12 @@ test("Interrupted payment: feeCap saved at begin() is reused on resend, and miss
   assert.equal(await sentCount(noCap.page), 0);
 });
 
-// A payment stuck in this browser's node, as the live interruption run saw it: Fiber keeps it
-// Inflight with an offered TLC that the hub never received. The page clock is faked so the 120 s
-// rule can be crossed without waiting.
+// A payment stuck in this browser's node, as the live interruption runs saw it: Fiber keeps it
+// Inflight with an offered TLC on a channel it still shows ready, while the hub received the
+// payment but never committed it and later closed the channel. The page clock is faked so the
+// 120 s rule can be crossed without waiting.
 const exitButton = (page) => page.getByRole("button", { name: "Start over with a fresh offer" });
+const asideButton = (page) => page.getByRole("button", { name: "Set this payment aside" });
 const wedged = { "fixture.lookup": "Inflight", "fixture.offered": "0x5fd8220" };
 async function stuckPage(t, { items = wedged, hubStatus = "idle", payeeStatus = "unpaid", record } = {}) {
   const f = await resumeSent(t, { items, hubStatus, payeeStatus, record, beforeReload: (p) => p.clock.install() });
@@ -1502,6 +1543,8 @@ test("Stuck payment: the press sends nothing, marks the record abandoned and ope
   assert.ok(await pay(page).isVisible());
   const rec = await resumedRecord(page);
   assert.equal(rec.state, "abandoned");
+  assert.equal(rec.reason, undefined);
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), null);
   assert.ok(Date.parse(rec.abandoned_at) > 0);
   assert.equal(await sentCount(page), 0);
   assert.equal(stats.handoffs, 0);
@@ -1759,6 +1802,311 @@ test("Stuck payment: a slow fresh hub answer during one start-over press still a
   const rec = await resumedRecord(page);
   assert.equal(rec.state, "abandoned");
   assert.ok(Date.parse(rec.abandoned_at) > 0);
+  assert.equal(await sentCount(page), 0);
+});
+
+test("Stuck payment: two closed hub answers and an unpaid invoice offer the closed-channel set-aside after 120 s, one answer does not", async (t) => {
+  const { page, stats } = await stuckPage(t, { hubStatus: "closed" });
+  await page.clock.fastForward(STUCK_MS + 1000);
+  await page.waitForTimeout(800);
+  assert.equal(stats.hubStatusCalls, 1);
+  assert.equal(await asideButton(page).count(), 0, "one closed hub answer showed the set-aside");
+  // One closed answer is not a confirmation: the neutral waiting words, nothing said to be unpaid.
+  const oneAnswer = await progressText(page);
+  assert.doesNotMatch(oneAnswer, /nothing was paid|did not go through|hub closed/i, "one closed hub answer claimed the payment did not go through");
+  assert.match(oneAnswer, /Still waiting for settlement\. Your node reports this payment as Inflight, so it may still complete\. Nothing is sent again/);
+  assert.equal(await exitButton(page).count(), 0);
+  await page.clock.fastForward(6000);
+  await asideButton(page).waitFor();
+  assert.ok(stats.hubStatusCalls >= 2);
+  assert.ok(stats.invoiceStatusCalls >= 1, "the payee was not asked after the closed hub answer");
+  const ready = await progressText(page);
+  assert.match(ready, /hub closed your payment channel after the connection dropped\. The payee has not received your payment\. You can set this payment aside\. Nothing is sent again\./i);
+  assert.doesNotMatch(ready, /still available|nothing was paid|did not go through|returns on chain/i, "the ready words overclaim");
+  assert.equal(await exitButton(page).count(), 0);
+  assert.equal(await resendButton(page).count(), 0);
+  assert.equal(await pay(page).count(), 0);
+  assert.equal(await sentCount(page), 0);
+  assert.equal((await resumedRecord(page)).state, "sent");
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), null);
+});
+
+test("Stuck payment: closed hub answers alternating with idle never offer the closed set-aside", async (t) => {
+  const { page, stats } = await stuckPage(t, { hubStatus: (n) => (n % 2 ? "closed" : "idle") });
+  await page.evaluate(() => {
+    const offered = window.proofdesk.state.exit;
+    const add = offered.add.bind(offered);
+    offered.add = (id) => { window.fixtureEverOffered = true; return add(id); };
+  });
+  for (let i = 0; i < 3; i++) {
+    await pastExitRule(page);
+    assert.equal(await asideButton(page).count(), 0);
+    assert.equal(await exitButton(page).count(), 0);
+  }
+  assert.ok(stats.hubStatusCalls >= 4, String(stats.hubStatusCalls));
+  assert.equal(await page.evaluate(() => window.fixtureEverOffered ?? false), false, "the set-aside was offered between mixed hub answers");
+  assert.equal((await resumedRecord(page)).state, "sent");
+  assert.equal(await sentCount(page), 0);
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), null);
+});
+
+for (const [payeeStatus, payee] of [
+  ["paid", "paid"],
+  ["unknown", "unknown"],
+  ["http500", "unknown"],
+]) {
+  test(`Stuck payment: a closed hub with payee ${payeeStatus} keeps waiting, never says nothing was paid and never offers the set-aside`, async (t) => {
+    const { page, stats } = await stuckPage(t, { hubStatus: "closed", payeeStatus });
+    await pastExitRule(page);
+    await page.waitForFunction(({ id, payee }) => {
+      const v = window.proofdesk.state.exitVerdict.get(id);
+      return v?.verdict === "unconfirmed" && v.hub === "closed" && v.payee === payee;
+    }, { id: resumedOffer, payee });
+    const words = await progressText(page);
+    assert.doesNotMatch(words, /nothing was paid|did not go through|hub closed/i, "an unconfirmed closed answer claimed the payment did not go through");
+    assert.match(words, /Still waiting for settlement\. Your node reports this payment as Inflight, so it may still complete\. Nothing is sent again/);
+    assert.equal(await asideButton(page).count(), 0);
+    assert.equal(await exitButton(page).count(), 0);
+    assert.ok(stats.invoiceStatusCalls >= 1, "the payee was not asked for the closed hub");
+    assert.equal((await resumedRecord(page)).state, "sent");
+    assert.equal(await sentCount(page), 0);
+    assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), null);
+  });
+}
+
+for (const [name, freshMode] of [["idle", "idle"], ["closed then idle", "mixed"]]) {
+  test(`Stuck payment: a hub closed while polling but ${name} at the press abandons nothing`, async (t) => {
+    const { page, stats } = await stuckPage(t, { hubStatus: "closed" });
+    await pastExitRule(page);
+    await asideButton(page).waitFor();
+    let freshCalls = 0;
+    stats.hubStatus = (_n, fresh) => {
+      if (!fresh) return "closed";
+      freshCalls++;
+      return freshMode === "mixed" && freshCalls === 2 ? "idle" : freshMode === "idle" ? "idle" : "closed";
+    };
+    await asideButton(page).click();
+    await page.waitForFunction(() => window.proofdesk.state.abandoning.size === 0);
+    await page.waitForTimeout(300);
+    const rec = await resumedRecord(page);
+    assert.equal(rec.state, "sent");
+    assert.equal(rec.abandoned_at, undefined);
+    assert.equal(rec.reason, undefined);
+    assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), null);
+    assert.equal(new URL(page.url()).hash, `#/o/chrono-1705/${resumedOffer}`);
+    assert.equal(await sentCount(page), 0);
+    assert.equal(freshMode === "mixed" ? freshCalls : 1, freshMode === "mixed" ? 2 : 1);
+  });
+}
+
+test("Stuck payment: a closed-channel press sends nothing, abandons with reason channel_closed, sets the dead flag and stays on the offer; reload and another offer keep the dead-channel message and Pay disabled", async (t) => {
+  const { page, stats } = await stuckPage(t, { hubStatus: "closed" });
+  await pastExitRule(page);
+  await asideButton(page).waitFor();
+  const hubBefore = stats.hubStatusCalls;
+  const payeeBefore = stats.invoiceStatusCalls;
+  assert.equal(await pay(page).count(), 0);
+  await asideButton(page).click();
+  await page.waitForFunction((id) => {
+    const rec = JSON.parse(localStorage.getItem("proofdesk.purchase." + id));
+    return rec?.state === "abandoned";
+  }, resumedOffer);
+  await page.locator("main .pay .verdict.fail").filter({ hasText: /hub closed your payment channel/ }).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), "1");
+  const rec = await resumedRecord(page);
+  assert.equal(rec.state, "abandoned");
+  assert.equal(rec.reason, "channel_closed");
+  assert.ok(Date.parse(rec.abandoned_at) > 0);
+  assert.equal(await sentCount(page), 0);
+  assert.equal(stats.handoffs, 0);
+  assert.equal(new URL(page.url()).hash, `#/o/chrono-1705/${resumedOffer}`, "the closed press navigated away");
+  assert.equal(await page.getByRole("link", { name: "Get a fresh offer" }).count(), 0);
+  assert.equal(await page.getByRole("note").filter({ hasText: /You started over/ }).count(), 0);
+  assert.equal(stats.hubStatusQueries.slice(hubBefore).filter((q) => q.endsWith("&fresh=1")).length, 2, "the press did not ask the hub fresh before and after the payee");
+  assert.equal(stats.invoiceStatusQueries.slice(payeeBefore).filter((q) => q === "?fresh=1").length, 1, "the press did not ask the payee fresh");
+  assert.equal(await page.evaluate(() => performance.getEntriesByName("proofdesk-resendingPayment").length), 0);
+  const aside = await page.locator("main .pay .verdict.fail").textContent();
+  assert.match(aside, /The Proofdesk hub closed your payment channel after the connection dropped\. The payee has not received your payment\. This offer has been withdrawn so nobody can pay it again by mistake\. To buy a report, open the challenge link below in another browser profile, or close every private window and then open it in a new private window\. That gets a new payment channel and a fresh offer\. Any test CKB left on the closed channel is settled on chain by the network\./);
+  assert.doesNotMatch(aside, /still available|nothing was paid|did not go through|returns on chain|comes back/i, "the set-aside words overclaim");
+  const link = page.locator("main .pay .wrap-value");
+  assert.equal(await link.count(), 1);
+  assert.equal(await link.textContent(), `${app}#/c/chrono-1705`, "the link to copy is not the challenge page");
+  assert.equal(await page.locator("main .pay").filter({ hasText: "#/o/" }).count(), 0, "the withdrawn offer is still linked");
+  assert.equal(await page.locator(`main .pay a[href*="${resumedOffer}"]`).count(), 0, "the withdrawn offer is still linked");
+
+  await page.reload();
+  await page.locator("main .pay .verdict.fail").filter({ hasText: /hub closed your payment channel/ }).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), "1");
+  assert.equal(await page.getByRole("link", { name: "Get a fresh offer" }).count(), 0);
+  assert.equal(await pay(page).count(), 0);
+  assert.equal((await resumedRecord(page)).state, "abandoned");
+  assert.equal(await sentCount(page), 0);
+
+  await page.goto(app + "#/o/molecule-117/molecule-117-1");
+  await review(page);
+  await page.locator("#payment-progress").filter({ hasText: /payment channel was closed by the Proofdesk hub/ }).waitFor();
+  const otherWords = await page.locator("#payment-progress").textContent();
+  assert.match(otherWords, /This browser's payment channel was closed by the Proofdesk hub, so this browser cannot pay for offers\. To buy a report, open this page in another browser profile, or close every private window and then open it in a new private window\./);
+  assert.doesNotMatch(otherWords, /your payment did not|did not go through|nothing was paid|still available/i, "another offer's words speak about a payment it never had");
+  assert.equal(await pay(page).isDisabled(), true, "Pay was not disabled on another offer");
+  const setupButton = page.locator("main .pay button").filter({ hasText: "Set up payment channel" });
+  assert.equal(await setupButton.count(), 1);
+  assert.equal(await setupButton.isVisible(), false, "Setup was offered while the channel flag was set");
+  assert.equal(await setupButton.evaluate((b) => b.disabled), true);
+  assert.equal(stats.handoffs, 0);
+  assert.equal(await sentCount(page), 0);
+  assert.equal(new URL(page.url()).hash, "#/o/molecule-117/molecule-117-1");
+});
+
+test("Stuck payment: closed-channel duplicate presses and a second tab abandon once", async (t) => {
+  const { context, page, stats } = await stuckPage(t, { hubStatus: "closed" });
+  await pastExitRule(page);
+  await asideButton(page).waitFor();
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  stats.hubStatus = (_n, fresh) => (fresh ? held.then(() => "closed") : "closed");
+  await asideButton(page).scrollIntoViewIfNeeded();
+  const box = await asideButton(page).boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { clickCount: 3 });
+  await page.waitForFunction(() => window.proofdesk.state.abandoning.size === 1);
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  assert.equal(stats.hubStatusQueries.filter((q) => q.endsWith("&fresh=1")).length, 1, "a duplicate press asked again");
+  const tab = await context.newPage();
+  await tab.goto(app + `#/o/chrono-1705/${resumedOffer}`);
+  await tab.getByText(/already open in another tab/).first().waitFor();
+  await tab.waitForTimeout(500);
+  assert.equal(await asideButton(tab).count(), 0, "a second tab offered the set-aside");
+  await tab.close();
+  release();
+  await page.waitForFunction((id) => JSON.parse(localStorage.getItem("proofdesk.purchase." + id)).state === "abandoned", resumedOffer);
+  const rec = await resumedRecord(page);
+  assert.equal(rec.state, "abandoned");
+  assert.equal(rec.reason, "channel_closed");
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), "1");
+  assert.equal(await sentCount(page), 0);
+  assert.equal(stats.handoffs, 0);
+  const stamp = rec.abandoned_at;
+  await page.waitForTimeout(500);
+  assert.equal((await resumedRecord(page)).abandoned_at, stamp);
+  assert.equal((await resumedRecord(page)).state, "abandoned");
+});
+
+test("Stuck payment: Success while a closed-channel press waits abandons nothing and sets no dead flag", async (t) => {
+  const { page, stats, H, k } = await stuckPage(t, { hubStatus: "closed" });
+  await pastExitRule(page);
+  await asideButton(page).waitFor();
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  stats.hubStatus = (_n, fresh) => (fresh ? held.then(() => "closed") : "closed");
+  await asideButton(page).click();
+  await page.waitForFunction(() => window.proofdesk.state.abandoning.size === 1);
+  await page.evaluate(({ H, k }) => {
+    localStorage.removeItem("fixture.lookup");
+    localStorage.setItem("fixture.payment." + H, JSON.stringify({ status: "Success", payment_preimage: k, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" }));
+  }, { H, k });
+  await page.waitForFunction((id) => JSON.parse(localStorage.getItem("proofdesk.purchase." + id)).state === "settled", resumedOffer);
+  release();
+  await page.waitForFunction(() => window.proofdesk.state.abandoning.size === 0);
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  const rec = await resumedRecord(page);
+  assert.equal(rec.state, "settled");
+  assert.equal(rec.abandoned_at, undefined);
+  assert.equal(rec.reason, undefined);
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), null);
+  assert.equal(await sentCount(page), 0);
+});
+
+test("Stuck payment: a closed channel listing no pending payment sets it aside and says the offer was not withdrawn", async (t) => {
+  const { page, stats } = await stuckPage(t, { hubStatus: "closed" });
+  stats.hubWithdrawn = false;
+  await pastExitRule(page);
+  await asideButton(page).waitFor();
+  await asideButton(page).click();
+  await page.waitForFunction((id) => JSON.parse(localStorage.getItem("proofdesk.purchase." + id)).state === "abandoned", resumedOffer);
+  const rec = await resumedRecord(page);
+  assert.equal(rec.reason, "channel_closed_empty");
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), "1");
+  const words = await page.locator("main .pay .verdict.fail").textContent();
+  assert.match(words, /The payee has not received your payment\. The hub's list shows no pending payment on the closed channel, so this offer was not withdrawn\. To buy a report, open the challenge link below/);
+  assert.doesNotMatch(words, /has been withdrawn|still available|nothing was paid/i);
+  assert.equal(await page.locator("main .pay .wrap-value").textContent(), `${app}#/c/chrono-1705`);
+  assert.equal(await sentCount(page), 0);
+});
+
+test("A Pay press on an offer the server withdrew after it was checked is refused and sends nothing", async (t) => {
+  const { page, stats } = await fixture(t);
+  await page.goto(app + "#/c/chrono-1705");
+  await review(page);
+  stats.retired = new Set(["chrono-1705-0", "chrono-1705-1", "chrono-1705-2"]);
+  await buy(page);
+  await page.locator("main .pay").filter({ hasText: /this offer has been withdrawn/ }).waitFor();
+  assert.equal(await sentCount(page), 0);
+  assert.deepEqual(await page.evaluate(() => window.proofdesk.purchases.all(localStorage)), []);
+});
+
+// The dead-channel flag left by a closed-channel set-aside on another offer disables paying only
+// for offers without a purchase in this browser; a purchase in flight or settled keeps its own
+// controls and report.
+const closedFlag = { "proofdesk.channel-closed": "1" };
+const deadWords = /hub closed your payment channel|payment channel was closed by the Proofdesk hub/i;
+
+test("Stuck payment: with the dead-channel flag set, a sent payment the node has no record of keeps its resend and opens its report", async (t) => {
+  const { page, stats } = await resumeSent(t, { items: closedFlag });
+  await resendButton(page).waitFor();
+  assert.doesNotMatch(await progressText(page), deadWords);
+  assert.match(await progressText(page), /You can send the same payment again/);
+  assert.equal(await pay(page).count(), 0);
+  await resendButton(page).click();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  assert.equal(await sentCount(page), 1);
+  assert.equal((await resumedRecord(page)).state, "settled");
+  assert.equal(stats.handoffs, 0);
+  // Reloaded with the flag still set, the settled purchase opens its report again.
+  await page.reload();
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), "1");
+  assert.equal(await page.locator("main .pay").filter({ hasText: deadWords }).count(), 0, "the settled purchase showed the dead-channel message");
+  assert.equal(await sentCount(page), 1, "the reload sent again");
+});
+
+test("Stuck payment: with the dead-channel flag set, a settled payment opens its report", async (t) => {
+  const { page, H, k } = await resumeSent(t, { items: closedFlag });
+  await settledOn(page, "missing");
+  await page.evaluate(({ H, k }) => localStorage.setItem("fixture.payment." + H,
+    JSON.stringify({ status: "Success", payment_preimage: k, fee: "0x64", created_at: "0x100", last_updated_at: "0x200" })), { H, k });
+  await page.getByRole("heading", { name: "Report opened" }).waitFor();
+  assert.equal((await resumedRecord(page)).state, "settled");
+  assert.equal(await page.locator("main .pay").filter({ hasText: deadWords }).count(), 0, "the settled purchase showed the dead-channel message");
+  assert.equal(await sentCount(page), 0);
+});
+
+test("Stuck payment: with the dead-channel flag set, a stuck sent payment keeps its start-over and re-check controls", async (t) => {
+  const { page } = await stuckPage(t, { items: { ...wedged, ...closedFlag } });
+  await pastExitRule(page);
+  await exitButton(page).waitFor();
+  await recheckButton(page).waitFor();
+  assert.doesNotMatch(await progressText(page), deadWords);
+  assert.match(await progressText(page), /You can start over with a fresh offer/);
+  assert.equal(await pay(page).count(), 0);
+  assert.equal((await resumedRecord(page)).state, "sent");
+  assert.equal(await sentCount(page), 0);
+});
+
+// Why a channel this browser's own node no longer shows ready is never set aside: every local
+// check (the 120 s count, the saved balance, the offered TLC) reads that ready channel, and no live
+// run has shown what this node reports once the hub closes it (the runs saw it stay ready).
+test("Stuck payment: a channel this browser's node no longer shows ready is never set aside, even with closed hub answers", async (t) => {
+  const { page, stats } = await stuckPage(t, { hubStatus: "closed" });
+  await page.evaluate(() => localStorage.setItem("fixture.state", "Closed"));
+  await pastExitRule(page);
+  await page.clock.fastForward(6000);
+  await page.waitForTimeout(800);
+  assert.equal(await asideButton(page).count(), 0);
+  assert.equal(await exitButton(page).count(), 0);
+  assert.equal(stats.hubStatusCalls, 0, "the hub was asked though the local channel is not ready");
+  assert.doesNotMatch(await progressText(page), /nothing was paid|hub closed/i);
+  assert.equal((await resumedRecord(page)).state, "sent");
+  assert.equal(await page.evaluate(() => localStorage.getItem("proofdesk.channel-closed")), null);
   assert.equal(await sentCount(page), 0);
 });
 

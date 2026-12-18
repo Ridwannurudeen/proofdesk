@@ -17,7 +17,9 @@ export class Catalog {
   // server's demo maintainer could pay for a report it cannot open. `visitors` (a
   // VisitorStore) holds Version 2 visitor challenges, which carry the visitor's own key
   // (never the demo key) and are served by id but never listed.
-  constructor({ challengesDir, offersDir, consumedFile, hub, maintainerPubkey, visitors = null }) {
+  // `retiredFile` (default retired.json beside `consumedFile`) holds offers withdrawn from sale
+  // because a hub-closed channel still holds a payment to their payment hash (see retire()).
+  constructor({ challengesDir, offersDir, consumedFile, retiredFile = path.join(path.dirname(consumedFile), "retired.json"), hub, maintainerPubkey, visitors = null }) {
     this.maintainerPubkey = maintainerPubkey.toLowerCase();
     this.visitors = visitors;
     this.challengesDir = challengesDir;
@@ -27,6 +29,8 @@ export class Catalog {
     this.leases = new Map(); // offerId -> lease start
     this.hashes = new Map(); // offerId -> payment hash
     this.consumed = new Set(fs.existsSync(consumedFile) ? JSON.parse(fs.readFileSync(consumedFile, "utf8")) : []);
+    this.retiredFile = retiredFile;
+    this.retired = new Map(Object.entries(fs.existsSync(retiredFile) ? JSON.parse(fs.readFileSync(retiredFile, "utf8")) : {}));
   }
 
   challengeIds() {
@@ -159,6 +163,45 @@ export class Catalog {
     return this.consumed.has(offerId);
   }
 
+  isRetired(offerId) {
+    return this.retired.has(offerId);
+  }
+
+  // Unpaid and not withdrawn: the offers that may still be sold.
+  isOpen(offerId) {
+    return !this.consumed.has(offerId) && !this.retired.has(offerId);
+  }
+
+  // Withdraws an offer from sale for good: it is never served again, not counted open, and its
+  // own GET refuses it. It is never marked paid, and a later settle with the matching preimage
+  // still works. Persisted at once; retiring an offer twice keeps the first reason. Returns
+  // whether this call retired it.
+  retire(offerId, reason) {
+    if (!validId(offerId) || this.retired.has(offerId)) return false;
+    this.retired.set(offerId, { reason, at: new Date().toISOString() });
+    this.leases.delete(offerId);
+    const tmp = `${this.retiredFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.retired)), { mode: 0o600 });
+    fs.renameSync(tmp, this.retiredFile);
+    return true;
+  }
+
+  // An offer's invoice alone (not its receipt), or null; for the quarantine sweep.
+  invoiceText(offerId) {
+    if (!validId(offerId)) return null;
+    try {
+      return fs.readFileSync(path.join(this.offersDir, offerId, "invoice.txt"), "utf8").trim();
+    } catch {
+      return null;
+    }
+  }
+
+  // Every offer id on disk, for the quarantine sweep.
+  allOfferIds() {
+    if (!fs.existsSync(this.offersDir)) return [];
+    return fs.readdirSync(this.offersDir, { withFileTypes: true }).filter((d) => d.isDirectory() && validId(d.name)).map((d) => d.name);
+  }
+
   summary(id) {
     const bytes = this.challengeBytes(id);
     if (!bytes) return null;
@@ -168,7 +211,7 @@ export class Catalog {
       id,
       challenge: JSON.parse(bytes.toString("utf8")),
       challenge_sha256: sha256hex(bytes),
-      offers_open: ids.length - paid,
+      offers_open: ids.filter((o) => this.isOpen(o)).length,
       offers_paid: paid,
       // A visitor challenge is fulfilled only when its maintainer has signed that they paid
       // (anyone with the link could pay an offer); a stock challenge when any offer was paid.
@@ -217,7 +260,7 @@ export class Catalog {
   // `exclude` lists offers this visitor has already tried to pay; they are never offered again.
   next(challengeId, exclude = [], now = Date.now()) {
     const skip = new Set(exclude);
-    const open = this.offerIds(challengeId).filter((o) => !this.consumed.has(o) && !skip.has(o));
+    const open = this.offerIds(challengeId).filter((o) => this.isOpen(o) && !skip.has(o));
     if (open.length === 0) return null;
     const live = (o) => this.leases.has(o) && now - this.leases.get(o) < LEASE_MS;
     const pick = open.find((o) => !live(o)) ?? open.reduce((a, b) => (this.leases.get(a) <= this.leases.get(b) ? a : b));
