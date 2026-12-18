@@ -15,7 +15,7 @@ The two-minute path, on CKB testnet:
 
 Where Fiber is used: the work desk runs a Fiber node in the browser tab. The payment goes from that node through the Proofdesk hub to the researcher's node, and the payment secret, together with the maintainer key, opens the sealed report.
 
-What is mocked: testnet only. The operator preloads the buyer's channel with test CKB. The stock reports share a demo maintainer key and use proofs made in advance. The demo server and prover see inputs sent through the desk.
+What is real: the signed rule, the in-browser proof check, the Fiber payment and the opening of the report all run live on CKB testnet, including writing your own challenge and getting a fresh proof from the prover. What is demo setup: the network is testnet, the operator funds the buyer's channel, the stock reports use proofs made in advance with a shared demo maintainer key, and the demo server and prover see inputs sent through the desk.
 
 The code is in this repository, under the MIT licence.
 
@@ -88,7 +88,7 @@ On 18 December 2026 an automated check ran against the hosted testnet site on th
 - The operator preloads the browser's testnet payment channel with test CKB. The visitor controls that browser node and can retain its sponsored testnet CKB. The operator's sponsor caps limit the amount at stake.
 - Stock challenges use a disposable maintainer key that the demo server serves to browsers. When you write your own challenge, its maintainer key stays in your browser unless you export it to a file.
 - Stock offers use precomputed proofs. The desk queues fresh proofs on the demo worker. Both the demo server and the worker see the input you submit there. The worker's machine holds the payment preimage and its researcher node receives the reward. The researcher CLI supports running the prover with your own node.
-- The report uses an encryption construction whose production confidentiality has yet to be independently established. A configured, labelled recorded run shows a previous payment and performs no new payment. The browser test suites use a stand-in hub, and the visitor UI suite simulates the worker.
+- The sealing scheme has not had an independent review yet. The recorded run is a labelled replay of an earlier payment and sends nothing new. The local browser tests use a stand-in hub and a simulated worker; the hosted checks run against the live site.
 
 ## Run locally
 
